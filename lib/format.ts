@@ -116,10 +116,11 @@ export function clamp(v: number, lo: number, hi: number): number {
   return Math.min(Math.max(v, lo), hi);
 }
 
-/** `debtToEquity` comes back as a percentage (e.g. 154.0 = 1.54x). */
+/** `debtToEquity` is always a percentage (154.0 = 1.54x, and 1.99 = 0.02x).
+ *  Guessing from the size of the number reads a nearly debt-free company as
+ *  one with twice its equity in borrowings. */
 export function deAsRatio(v: Num): number | null {
-  if (!isNum(v)) return null;
-  return Math.abs(v) > 5 ? v / 100 : v;
+  return isNum(v) ? v / 100 : null;
 }
 
 /** Dividend yield as a fraction.

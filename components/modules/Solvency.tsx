@@ -8,8 +8,8 @@ import { Section, KpiGrid, Note, EmptyState, Slider } from "@/components/ui/prim
 import Figure from "@/components/ui/Figure";
 import DataTable from "@/components/ui/DataTable";
 import { bars } from "@/components/modules/shared";
-import { isEmpty, last, latestRow, toDisplay } from "@/lib/data/frame";
-import { asPct, isNum, money, pickNum, ratio, safeDiv, toneFor } from "@/lib/format";
+import { isEmpty, last, lastPair, latestRow, rowAt, toDisplay } from "@/lib/data/frame";
+import { asPct, fmtDate, isNum, money, pickNum, ratio, safeDiv, toneFor } from "@/lib/format";
 import type { ModuleProps } from "@/components/modules/types";
 
 interface Scenario {
@@ -38,16 +38,19 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
   const cash = latest["Cash And Cash Equivalents"];
   const netDebt = totalDebt - (isNum(cash) ? cash : 0);
 
-  let ebitda = (pickNum(co.info, "ebitda") ?? 0) * fx;
-  if (!ebitda) {
-    const op = last(incD, "EBIT") ?? last(incD, "Operating Income");
-    const da = last(cfD, "Depreciation And Amortization");
-    ebitda = (op ?? 0) + (da ?? 0);
-  }
-  const ebit = last(incD, "EBIT") ?? last(incD, "Operating Income");
-  const interest = Math.abs(last(incD, "Interest Expense") ?? 0);
-  const cover = interest ? safeDiv(ebit, interest) : null;
-  const avgRate = safeDiv(interest, totalDebt);
+  const quotedEbitda = pickNum(co.info, "ebitda");
+  const ebit = last(incD, "EBIT", "Operating Income");
+  const ebitda = isNum(quotedEbitda) ? quotedEbitda * fx : last(incD, "EBITDA");
+  const debtMultiple = isNum(ebitda) && ebitda > 0 ? netDebt / ebitda : null;
+
+  // Interest is not always disclosed separately every year. The ratio uses the
+  // latest year that reports both sides, and says which year that is.
+  const pair = lastPair(incD, ["EBIT", "Operating Income"], ["Interest Expense"]);
+  const interest = pair ? Math.abs(pair.b) : null;
+  const cover = pair && interest ? pair.a / interest : null;
+  const interestYear = pair && !pair.latest ? pair.period : null;
+  const debtThen = pair ? rowAt(bsD, bsD.periods.indexOf(pair.period))["Total Debt"] ?? totalDebt : totalDebt;
+  const avgRate = pair ? safeDiv(interest, debtThen) : null;
 
   const ladder = {
     "Due within 1 year": isNum(currentDebt) ? currentDebt : 0,
@@ -56,7 +59,7 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
   const ladderTotal = Object.values(ladder).reduce((a, b) => a + b, 0);
 
   const scenarios: Scenario[] =
-    isNum(ebit) && totalDebt
+    isNum(ebit) && totalDebt && isNum(interest)
       ? [0, shock / 2, shock, shock * 1.5].map((bump) => {
           const newInterest = interest + totalDebt * (bump / 10000);
           return {
@@ -89,22 +92,24 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
           },
           {
             label: "Net debt / EBITDA",
-            value: ratio(safeDiv(netDebt, ebitda)),
+            value: ratio(debtMultiple),
             sub: "Years of cash earnings to repay net borrowings",
-            tone: toneFor(safeDiv(netDebt, ebitda), 2, 4, false),
+            tone: toneFor(debtMultiple, 2, 4, false),
             help: "Above roughly 3.5x is where lenders start attaching conditions and refinancing gets harder.",
           },
           {
             label: "Interest cover",
             value: ratio(cover),
-            sub: `Operating profit ${money(ebit, sym)} against interest ${money(interest, sym)}`,
+            sub: pair
+              ? `Operating profit ${money(pair.a, sym)} against interest ${money(interest, sym)}${interestYear ? `, year to ${fmtDate(interestYear)}` : ""}`
+              : "Interest expense is not reported separately",
             tone: toneFor(cover, 5, 2),
             help: "How many times over current earnings pay the interest bill. Below 2x leaves no room for a bad year.",
           },
           {
             label: "Average borrowing rate",
             value: asPct(avgRate),
-            sub: "Interest expense over total debt",
+            sub: interestYear ? `Interest over total debt, year to ${fmtDate(interestYear)}` : "Interest expense over total debt",
             tone: toneFor(isNum(avgRate) ? avgRate * 100 : null, 4, 8, false),
             help: "A rate well below current market rates means cheap legacy debt that will reprice upward as it matures.",
           },
@@ -141,7 +146,12 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
 
       <Section
         title="Refinancing stress test"
-        sub="What happens to interest cover if this debt is refinanced at higher rates."
+        sub={
+          "What happens to interest cover if this debt is refinanced at higher rates." +
+          (interestYear
+            ? ` The interest bill is the last one disclosed (year to ${fmtDate(interestYear)}), set against the latest operating profit, so the starting cover differs from the figure above.`
+            : "")
+        }
       />
 
       <div className="controls">
@@ -220,10 +230,12 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
             id="solvency-note"
             tone={(cover ?? 0) >= 5 ? "pos" : (cover ?? 0) >= 2 ? "warn" : "neg"}
             text={[
-              `Interest cover today is **${ratio(cover)}**, on an average borrowing cost of **${asPct(avgRate)}**.`,
+              `Interest cover${interestYear ? ` for the year to ${fmtDate(interestYear)}, the last to disclose interest separately,` : " today"} is **${ratio(cover)}**, on an average borrowing cost of **${asPct(avgRate)}**.`,
               "",
               `- ${
-                breaking !== null
+                breaking === 0
+                  ? "Cover is already below 2.0x, the level at which lenders and rating agencies start to react, before any rise in rates."
+                  : breaking !== null
                   ? `A ${Math.round(breaking)} basis point rise in borrowing costs would take cover below 2.0x, the level at which lenders and rating agencies start to react.`
                   : `Even a ${Math.round(shock * 1.5)} basis point rise leaves cover above 2.0x on current earnings, which is a genuinely resilient position.`
               }`,
@@ -236,7 +248,7 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
       ) : (
         <EmptyState
           message="Not enough detail to run the stress test."
-          hint="It needs reported operating profit and a debt balance."
+          hint="It needs reported operating profit, interest expense and a debt balance."
         />
       )}
     </>

@@ -9,6 +9,6 @@ export async function GET(request: Request) {
   if (!tickers.length) return fail("At least one ticker is required.");
   const range = params.get("range") || "1y";
   const interval = params.get("interval") || "1d";
-  const data = await loadBatchCloses(tickers, range, interval);
+  const data = await loadBatchCloses(tickers, range, interval, params.get("raw") === "1");
   return json(data, 900);
 }

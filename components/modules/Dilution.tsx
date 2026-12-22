@@ -8,7 +8,7 @@ import { useMemo } from "react";
 import { Section, KpiGrid, Note, EmptyState } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import { bars, line, CATEGORY_AXIS, csvFrom } from "@/components/modules/shared";
-import { col, dropna, isEmpty, seriesWithPeriods, toDisplay, yearLabels } from "@/lib/data/frame";
+import { col, dropna, isEmpty, seriesWithPeriods, toDisplay, yearLabels, yearsBetween } from "@/lib/data/frame";
 import { asPct, cagr, isNum, money, price as fmtPrice, safeDiv, toneFor } from "@/lib/format";
 import type { ModuleProps } from "@/components/modules/types";
 
@@ -22,7 +22,7 @@ export default function Dilution({ co, fx, sym, theme, explainOpen }: ModuleProp
   }
 
   const sharesSeries =
-    col(incD, "Diluted Average Shares", "Basic Average Shares") ?? col(bsD, "Share Issued");
+    col(incD, "Diluted Average Shares", "Basic Average Shares") ?? col(bsD, "Ordinary Shares Number", "Share Issued");
   const sharesPeriods =
     col(incD, "Diluted Average Shares", "Basic Average Shares") ? incD.periods : bsD.periods;
 
@@ -37,11 +37,6 @@ export default function Dilution({ co, fx, sym, theme, explainOpen }: ModuleProp
   }
   const revSeries = col(incD, "Total Revenue");
 
-  const sharesPresent = dropna(sharesSeries);
-  const shareCagr =
-    sharesPresent.length >= 2
-      ? cagr(sharesPresent[0], sharesPresent[sharesPresent.length - 1], sharesPresent.length - 1)
-      : null;
 
   const lastOf = (s: (number | null)[] | null): number | null => {
     const present = dropna(s);
@@ -52,9 +47,11 @@ export default function Dilution({ co, fx, sym, theme, explainOpen }: ModuleProp
   const ocf = lastOf(ocfSeries);
   const fcf = lastOf(fcfSeries);
   const rev = lastOf(revSeries);
-  const shares = sharesPresent.length ? sharesPresent[sharesPresent.length - 1] : co.shares;
+  // Today's count on the quoted line: it matches the price it is compared with,
+  // including for depositary receipts that stand for several ordinary shares.
+  const shares = co.shares;
 
-  const adjFcf = isNum(fcf) && isNum(sbc) ? fcf - sbc : fcf;
+  const adjFcf = isNum(fcf) && isNum(sbc) ? fcf - sbc : null;
   const fcfPs = safeDiv(fcf, shares);
   const adjFcfPs = safeDiv(adjFcf, shares);
   const priceNow = (co.price ?? 0) * fx;
@@ -74,6 +71,11 @@ export default function Dilution({ co, fx, sym, theme, explainOpen }: ModuleProp
     { periods: sharesPeriods, rows: { s: sharesSeries ?? [] } },
     "s",
   );
+  const { values: counts, periods: countDates } = sharesWithPeriods;
+  const shareCagr =
+    counts.length >= 2
+      ? cagr(counts[0], counts[counts.length - 1], yearsBetween(countDates[0], countDates[countDates.length - 1]))
+      : null;
 
   return (
     <>
@@ -87,7 +89,7 @@ export default function Dilution({ co, fx, sym, theme, explainOpen }: ModuleProp
         minWidth={205}
         items={[
           {
-            label: "Diluted share count CAGR",
+            label: "Share count CAGR",
             value: asPct(shareCagr, 1, true),
             sub: "Annual change across the reported history",
             tone: toneFor(isNum(shareCagr) ? shareCagr * 100 : null, 0, 2, false),
@@ -182,7 +184,9 @@ export default function Dilution({ co, fx, sym, theme, explainOpen }: ModuleProp
         id="dilution-note"
         tone={(shareCagr ?? 0) > 0.01 ? "warn" : "neu"}
         text={[
-          `Reported free cash flow of **${money(fcf, sym)}** becomes **${money(adjFcf, sym)}** once stock compensation of ${money(sbc, sym)} is treated as the cost it is.`,
+          !isNum(sbc)
+            ? `Reported free cash flow is **${money(fcf, sym)}**. Stock compensation is not reported separately for this company, so the figure after it cannot be shown.`
+            : `Reported free cash flow of **${money(fcf, sym)}** becomes **${money(adjFcf, sym)}** once stock compensation of ${money(sbc, sym)} is treated as the cost it is.`,
           "",
           `- **Per share, that is ${fmtPrice(fcfPs, sym)} against ${fmtPrice(adjFcfPs, sym)}** — and per share is the only unit that matters to an owner, because it already accounts for the shares the company issued along the way.`,
           `- **The share count is compounding at ${asPct(shareCagr, 1, true)} a year.** ${

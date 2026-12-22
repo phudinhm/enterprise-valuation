@@ -38,6 +38,19 @@ export interface Company {
    *  silently swallowed. */
   errors: string[];
   riskFreeRate: number;
+  /** False when the live yield was unavailable and the default was used. */
+  riskFreeLive: boolean;
+  /** Currency the accounts are kept in; the statements above have already been
+   *  restated from it into `currency` at `statementFx`. A null rate means none
+   *  was available and the statements were withheld. */
+  statementCurrency: string;
+  statementFx: number | null;
+  /** Statement lines with gaps filled from SEC filings. */
+  filledLines: string[];
+  /** Statement lines computed from other reported lines. */
+  computedLines: string[];
+  /** Why fewer than five annual periods are shown, where that is the case. */
+  historyNote: string | null;
 }
 
 export interface PriceBar {
@@ -45,7 +58,10 @@ export interface PriceBar {
   open: number | null;
   high: number | null;
   low: number | null;
+  /** Adjusted for splits and dividends. */
   close: number | null;
+  /** The price quoted on the day, adjusted for splits only. */
+  rawClose?: number | null;
   volume: number | null;
   dividend?: number;
 }
@@ -72,6 +88,10 @@ export interface NewsItem {
 export interface PeerRow {
   ticker: string;
   name: string;
+  /** Currency the shares are quoted in, and its rate into the display currency
+   *  (null when no rate was available, in which case money values are too). */
+  currency: string;
+  fx: number | null;
   price: number | null;
   pe: number | null;
   forwardPe: number | null;
@@ -84,6 +104,9 @@ export interface PeerRow {
   revenueGrowth: number | null;
   netDebtEbitda: number | null;
   marketCap: number | null;
+  /** Inputs to the enterprise multiples, in the display currency. */
+  revenue: number | null;
+  netDebt: number | null;
 }
 
 export interface LeaderRow {

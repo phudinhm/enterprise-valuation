@@ -42,24 +42,29 @@ export function xirr(cashflows: { date: string | number | Date; amount: number }
   return (lo + hi) / 2;
 }
 
-/** Time-weighted return: each day's return is measured after removing the money
- *  that arrived that day, then the daily returns are chained. This isolates how
- *  the assets performed from when cash happened to be added, which is what
- *  makes it comparable with an index. */
-export function twrr(values: number[], flows: number[]): number | null {
-  if (!values.length) return null;
-  const daily: number[] = [];
-  for (let i = 1; i < values.length; i++) {
+/** The time-weighted return as an index starting at 100. Each day's return is
+ *  measured after removing the money that arrived that day, then the daily
+ *  returns are chained, so buying more never shows up as performance. This is
+ *  what makes it comparable with an index. */
+export function twrIndex(values: number[], flows: number[]): number[] {
+  let level = 100;
+  return values.map((value, i) => {
     const prev = values[i - 1];
-    if (!isNum(prev) || prev === 0 || !isNum(values[i])) continue;
-    const r = (values[i] - (flows[i] ?? 0)) / prev - 1;
-    if (!Number.isFinite(r)) continue;
-    // A long-only portfolio cannot lose more than everything in a single day;
-    // anything beyond that is a data artefact, not a return.
-    if (r > -1 && r < 5) daily.push(r);
-  }
-  if (!daily.length) return null;
-  return daily.reduce((acc, r) => acc * (1 + r), 1) - 1;
+    if (i > 0 && isNum(prev) && prev !== 0 && isNum(value)) {
+      const r = (value - (flows[i] ?? 0)) / prev - 1;
+      // A long-only portfolio cannot lose more than everything in a single day;
+      // anything beyond that is a data artefact, not a return.
+      if (Number.isFinite(r) && r > -1 && r < 5) level *= 1 + r;
+    }
+    return level;
+  });
+}
+
+/** Time-weighted return over the whole window. */
+export function twrr(values: number[], flows: number[]): number | null {
+  const measurable = values.some((v, i) => i > 0 && isNum(values[i - 1]) && values[i - 1] !== 0 && isNum(v));
+  if (!measurable) return null;
+  return twrIndex(values, flows)[values.length - 1] / 100 - 1;
 }
 
 export interface PositionSimulation {

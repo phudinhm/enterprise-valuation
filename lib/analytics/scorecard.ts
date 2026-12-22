@@ -2,9 +2,9 @@
 // both share. Computed once per company from already-fetched statements.
 
 import {
-  isNum, safeDiv, cagr, asPct, ratio, num as formatNum, pickNum, deAsRatio, clamp, NA, type Num,
+  isNum, safeDiv, cagr, asPct, ratio, num as formatNum, pickNum, deAsRatio, clamp, fmtDate, NA, type Num,
 } from "@/lib/format";
-import { col, dropna, last, latestRow, rowAt, seriesWithPeriods, isEmpty } from "@/lib/data/frame";
+import { alignTo, col, last, lastPair, rowAt, seriesWithPeriods, isEmpty, yearsBetween } from "@/lib/data/frame";
 import { altmanZ, piotroskiF, type PiotroskiTest } from "@/lib/analytics/scoring";
 import type { Company } from "@/lib/data/types";
 
@@ -53,6 +53,8 @@ export interface Extras {
   cashConversion?: number | null;
   accruals?: number | null;
   interestCover?: number | null;
+  /** Set when interest was last disclosed in an earlier year than the latest. */
+  interestCoverPeriod?: string | null;
   gmDelta?: number | null;
   receivableGap?: number | null;
   dilution?: number | null;
@@ -63,6 +65,11 @@ export interface Extras {
   vsSma200?: number | null;
 }
 
+/** Banks fund themselves with the things other companies call debt, so free cash flow, EBITDA and liquidity ratios do not describe them. */
+export function isBank(co: Pick<Company, "industry">): boolean {
+  return /\bbank/i.test(co.industry);
+}
+
 /** Derived inputs shared by the scorecard, the quality checklist and the
  *  executive summary. */
 export function computeExtras(co: Company): Extras {
@@ -70,27 +77,31 @@ export function computeExtras(co: Company): Extras {
   const { inc, bs, cf } = co.annual;
   const info = co.info;
 
+  const compound = (s: { periods: string[]; values: number[] }): number | null =>
+    s.values.length >= 2
+      ? cagr(s.values[0], s.values[s.values.length - 1], yearsBetween(s.periods[0], s.periods[s.periods.length - 1]))
+      : null;
   const rev = seriesWithPeriods(inc, "Total Revenue");
-  if (rev.values.length >= 2) {
-    e.revCagr = cagr(rev.values[0], rev.values[rev.values.length - 1], rev.values.length - 1);
-  }
+  e.revCagr = compound(rev);
+  e.fcfCagr = compound(seriesWithPeriods(cf, "Free Cash Flow"));
 
-  const fcfSeries = dropna(col(cf, "Free Cash Flow"));
-  if (fcfSeries.length >= 2 && fcfSeries[0] > 0) {
-    e.fcfCagr = cagr(fcfSeries[0], fcfSeries[fcfSeries.length - 1], fcfSeries.length - 1);
-  }
-
-  const ocf = last(cf, "Operating Cash Flow");
   const ni = last(inc, "Net Income");
-  e.cashConversion = isNum(ni) && ni > 0 ? safeDiv(ocf, ni) : null;
+  const ocf = last(cf, "Operating Cash Flow");
+  // A bank's operating cash flow is mostly deposits and trading balances moving
+  // in and out, so the cash-based tests say nothing about its earnings.
+  const bank = isBank(co);
+  if (!bank) {
+    e.cashConversion = isNum(ni) && ni > 0 ? safeDiv(ocf, ni) : null;
+    const ta = last(bs, "Total Assets");
+    if (isNum(ni) && isNum(ocf) && isNum(ta) && ta !== 0) e.accruals = (ni - ocf) / ta;
 
-  const ta = last(bs, "Total Assets");
-  if (isNum(ni) && isNum(ocf) && isNum(ta) && ta !== 0) e.accruals = (ni - ocf) / ta;
-
-  const ebit = last(inc, "EBIT", "Operating Income");
-  const intExp = last(inc, "Interest Expense");
-  if (isNum(ebit) && isNum(intExp) && Math.abs(intExp) > 0) {
-    e.interestCover = Math.abs(safeDiv(ebit, Math.abs(intExp)) ?? 0);
+    // Signed on purpose: a company with an operating loss does not cover its
+    // interest at all, however large the loss.
+    const pair = lastPair(inc, ["EBIT", "Operating Income"], ["Interest Expense"]);
+    if (pair && pair.b !== 0) {
+      e.interestCover = pair.a / Math.abs(pair.b);
+      e.interestCoverPeriod = pair.latest ? null : pair.period;
+    }
   }
 
   const gross = col(inc, "Gross Profit");
@@ -102,24 +113,29 @@ export function computeExtras(co: Company): Extras {
     if (gm.length >= 2) e.gmDelta = gm[gm.length - 1] - gm[gm.length - 2];
   }
 
-  const revLatest = last(inc, "Total Revenue");
-  const revPrior = dropna(col(inc, "Total Revenue"));
-  const arSeries = dropna(col(bs, "Accounts Receivable"));
-  if (revPrior.length >= 2 && arSeries.length >= 2) {
-    const revG = safeDiv(revLatest, revPrior[revPrior.length - 2]);
-    const arG = safeDiv(arSeries[arSeries.length - 1], arSeries[arSeries.length - 2]);
-    if (isNum(revG) && isNum(arG)) e.receivableGap = arG - revG;
-  }
+  // The last two years of each line, matched by date.
+  const growth = (series: (number | null)[] | null): number | null => {
+    const now = series?.at(-1);
+    const before = series?.at(-2);
+    return isNum(now) && isNum(before) && before > 0 ? now / before - 1 : null;
+  };
+  const revG = growth(revCol);
+  const arG = growth(alignTo(bs, inc.periods, "Accounts Receivable"));
+  if (isNum(revG) && isNum(arG)) e.receivableGap = arG - revG;
 
-  const shares = dropna(col(bs, "Share Issued", "Ordinary Shares Number"));
-  if (shares.length >= 2 && shares[shares.length - 2]) {
-    e.dilution = shares[shares.length - 1] / shares[shares.length - 2] - 1;
-  }
+  // Outstanding shares rather than issued ones, so buybacks held in treasury
+  // count.
+  e.dilution = growth(col(bs, "Ordinary Shares Number")) ?? growth(col(bs, "Share Issued"));
 
   if (!isEmpty(bs) && !isEmpty(inc)) {
-    e.zScore = altmanZ(latestRow(bs), latestRow(inc), co.marketCap);
-    if (bs.periods.length >= 2 && inc.periods.length >= 2 && !isEmpty(cf)) {
-      const f = piotroskiF(latestRow(bs), latestRow(inc), latestRow(cf), rowAt(bs, -2), rowAt(inc, -2));
+    // Periods present in both statements, so no test compares different years.
+    const shared = inc.periods.filter((p) => bs.periods.includes(p));
+    const row = (s: typeof inc, p: string | undefined) => (p ? rowAt(s, s.periods.indexOf(p)) : {});
+    const now = shared.at(-1);
+    const before = shared.at(-2);
+    e.zScore = now ? altmanZ(row(bs, now), row(inc, now), co.marketCap) : null;
+    if (now && before && !bank && cf.periods.includes(now)) {
+      const f = piotroskiF(row(bs, now), row(inc, now), row(cf, now), row(bs, before), row(inc, before));
       e.fScore = f.score;
       e.fTests = f.tests;
     }
@@ -145,6 +161,13 @@ export interface Scorecard {
   totalDrivers: number;
 }
 
+/** Net debt over EBITDA, or null where the ratio has no meaning: against a loss
+ *  it turns negative and would score as if the company were debt-free. */
+export function leverageMultiple(co: Company): number | null {
+  const ebitda = pickNum(co.info, "ebitda");
+  return !isBank(co) && isNum(ebitda) && ebitda > 0 ? co.netDebt / ebitda : null;
+}
+
 /** A transparent composite: five weighted pillars, each an average of the
  *  sub-metrics that could actually be computed. Missing inputs are skipped and
  *  the weights renormalise, so a thinly reported company is not punished for
@@ -154,7 +177,10 @@ export function buildScorecard(co: Company, extras: Extras): Scorecard {
   const n = (k: string) => pickNum(i, k);
   const asPercentPoints = (v: Num) => (isNum(v) ? v * 100 : null);
 
-  const fcfYield = safeDiv(co.baseFcf, co.marketCap);
+  const bank = isBank(co);
+  const fcfYield = bank ? null : safeDiv(co.baseFcf, co.marketCap);
+  const netDebtMultiple = leverageMultiple(co);
+  const evEbitda = bank ? null : n("enterpriseToEbitda");
   const pe = n("trailingPE");
   const peg = pickNum(i, "pegRatio", "trailingPegRatio");
 
@@ -169,7 +195,7 @@ export function buildScorecard(co: Company, extras: Extras): Scorecard {
         score: isNum(pe) ? (pe > 0 ? scale(pe, 45, 10) : 10) : null,
       },
       { label: "PEG", display: ratio(peg), score: isNum(peg) && peg > 0 ? scale(peg, 3.0, 0.8) : null },
-      { label: "EV/EBITDA", display: ratio(n("enterpriseToEbitda")), score: scale(n("enterpriseToEbitda"), 25, 6) },
+      { label: "EV/EBITDA", display: ratio(evEbitda), score: isNum(evEbitda) ? (evEbitda > 0 ? scale(evEbitda, 25, 6) : 10) : null },
     ]),
     pillar("Profitability", 0.2, [
       { label: "Return on equity", display: asPct(n("returnOnEquity")), score: scale(asPercentPoints(n("returnOnEquity")), 0, 25) },
@@ -182,16 +208,16 @@ export function buildScorecard(co: Company, extras: Extras): Scorecard {
       { label: "Debt / equity", display: ratio(deAsRatio(n("debtToEquity"))), score: scale(deAsRatio(n("debtToEquity")), 2.5, 0.2) },
       {
         label: "Net debt / EBITDA",
-        display: ratio(safeDiv(co.netDebt, n("ebitda"))),
-        score: scale(safeDiv(co.netDebt, n("ebitda")), 4.0, 0.0),
+        display: ratio(netDebtMultiple),
+        score: scale(netDebtMultiple, 4.0, 0.0),
       },
       { label: "Altman Z", display: ratio(extras.zScore, 2, ""), score: scale(extras.zScore, 1.1, 3.5) },
       { label: "Interest cover", display: ratio(extras.interestCover), score: scale(extras.interestCover, 1.0, 12.0) },
     ]),
     pillar("Growth", 0.2, [
-      { label: "Revenue CAGR (3y)", display: asPct(extras.revCagr), score: scale(asPercentPoints(extras.revCagr), 0, 20) },
+      { label: "Revenue CAGR", display: asPct(extras.revCagr), score: scale(asPercentPoints(extras.revCagr), 0, 20) },
       { label: "Earnings growth", display: asPct(n("earningsGrowth")), score: scale(asPercentPoints(n("earningsGrowth")), -10, 25) },
-      { label: "FCF CAGR (3y)", display: asPct(extras.fcfCagr), score: scale(asPercentPoints(extras.fcfCagr), -5, 15) },
+      { label: "FCF CAGR", display: asPct(bank ? null : extras.fcfCagr), score: bank ? null : scale(asPercentPoints(extras.fcfCagr), -5, 15) },
     ]),
     pillar("Momentum & quality", 0.15, [
       {
@@ -273,13 +299,14 @@ export function qualityFlags(co: Company, extras: Extras): QualityFlag[] {
 
   const ic = extras.interestCover;
   add("Interest cover", band(ic, 5, 2), ratio(ic),
-    "Operating profit over interest expense. Below about 2x leaves little room if earnings fall.");
+    "Operating profit over interest expense. Below about 2x leaves little room if earnings fall." +
+      (extras.interestCoverPeriod ? ` Interest was last disclosed separately for the year to ${fmtDate(extras.interestCoverPeriod)}.` : ""));
 
-  const nde = safeDiv(co.netDebt, pickNum(co.info, "ebitda"));
+  const nde = leverageMultiple(co);
   add("Net debt / EBITDA", band(nde, 2, 3.5, false), ratio(nde),
     "Leverage relative to cash earnings. Above roughly 3.5x is where refinancing risk starts to matter.");
 
-  const fcf = co.baseFcf;
+  const fcf = isBank(co) ? null : co.baseFcf;
   add("Free cash flow", !isNum(fcf) ? "na" : fcf > 0 ? "pass" : "fail", formatNum(fcf),
     "Cash left after capital spending. Negative FCF means growth is currently funded by debt or share issuance.");
 

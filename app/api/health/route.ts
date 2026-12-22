@@ -1,7 +1,7 @@
 import { UA } from "@/lib/data/http";
 import { sessionDiagnostics, fetchChart, fetchInfo, fetchStatements, searchYahoo } from "@/lib/data/yahoo";
 import { stooqHistory } from "@/lib/data/stooq";
-import { secCik } from "@/lib/data/sec";
+import { fetchSecFacts, secStatements } from "@/lib/data/sec";
 import { isEmpty } from "@/lib/data/frame";
 
 export const runtime = "nodejs";
@@ -66,7 +66,12 @@ export async function GET() {
     timed("Yahoo fundamentals", "the financial statements", async () => {
       const st = await fetchStatements("AAPL", false, 0);
       if (isEmpty(st.inc)) throw new Error("answered, but returned no income statement");
-      return `${st.inc.periods.length} annual periods`;
+      // Yahoo can answer normally and still leave the headline lines blank, which
+      // is how the income statement once went missing with every check green.
+      const blank = ["Total Revenue", "Net Income", "Diluted EPS"].filter((n) => !st.inc.rows[n]);
+      return `${st.inc.periods.length} annual periods${
+        blank.length ? `; ${blank.join(", ")} blank, filled from other lines or SEC filings` : ""
+      }`;
     }),
 
     timed("Yahoo search", "resolving a company name to a symbol", async () => {
@@ -82,10 +87,12 @@ export async function GET() {
       return `${bars.length} daily rows`;
     }),
 
-    timed("SEC EDGAR", "the statement backup for US filers", async () => {
-      const cik = await secCik("AAPL");
-      if (!cik) throw new Error("ticker map answered, but the symbol did not resolve");
-      return `resolved to ${cik}`;
+    timed("SEC EDGAR", "missing statement lines and the fifth year, for US filers", async () => {
+      const filed = secStatements(await fetchSecFacts("AAPL"), false);
+      if (!filed.inc.rows["Total Revenue"]) throw new Error("answered, but no revenue could be read");
+      return `${filed.inc.periods.length} annual periods filed; ${
+        process.env.SEC_CONTACT?.trim() ? "all US filers covered" : "SEC_CONTACT not set, so only the built-in US tickers are covered"
+      }`;
     }),
 
     timed("Egress address", "which address upstreams see, if one is blocking", async () => {

@@ -8,10 +8,12 @@ import { Section, SubHead, KpiGrid, Note, EmptyState, Slider, Segmented, Caption
 import Figure from "@/components/ui/Figure";
 import DataTable from "@/components/ui/DataTable";
 import { waterfall } from "@/components/modules/shared";
-import { capmWacc, dcf, effectiveTaxRate, grahamNumber, impliedCostOfDebt, impliedGrowth, lynchValue } from "@/lib/analytics/valuation";
+import { capmWacc, costOfDebt, dcf, effectiveTaxRate, grahamNumber, impliedGrowth, lynchValue } from "@/lib/analytics/valuation";
 import { last, median, toDisplay } from "@/lib/data/frame";
 import { asPct, clamp, isNum, money, pickNum, price as fmtPrice, ratio, safeDiv, toneFor } from "@/lib/format";
+import { isBank } from "@/lib/analytics/scorecard";
 import type { ModuleProps } from "@/components/modules/types";
+import { badToGood } from "@/lib/theme";
 
 const FCF_BASES = ["Latest", "Normalised", "Custom"] as const;
 
@@ -32,10 +34,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
 
   const taxRate = effectiveTaxRate(last(incA, "Pretax Income"), last(incA, "Tax Provision"));
   const beta = pickNum(info, "beta") ?? 1.0;
-  const costDebt = impliedCostOfDebt(
-    last(incA, "Interest Expense"),
-    pickNum(info, "totalDebt") ?? last(bsA, "Total Debt"),
-  );
+  const costDebt = costOfDebt(incA, bsA);
 
   const [erpPct, setErpPct] = useState(5.0);
   const erp = erpPct / 100;
@@ -219,7 +218,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
             <div className="exp-block">
               <p>
                 <b>Discount rate {(autoWacc * 100).toFixed(1)}%</b> — CAPM: risk-free{" "}
-                {(co.riskFreeRate * 100).toFixed(2)}% (live 10-year Treasury) + beta {beta.toFixed(2)} ×
+                {(co.riskFreeRate * 100).toFixed(2)}% ({co.riskFreeLive ? "live 10-year Treasury" : "a fixed default, because the live 10-year Treasury yield was unavailable"}) + beta {beta.toFixed(2)} ×
                 equity risk premium {(erp * 100).toFixed(1)}% gives a cost of equity of{" "}
                 {(costEquity * 100).toFixed(1)}%. Blended with an after-tax cost of debt of{" "}
                 {(costDebt * (1 - taxRate) * 100).toFixed(1)}% at weights {(weightEquity * 100).toFixed(0)}%
@@ -243,7 +242,12 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
         </div>
 
         <div>
-          {!result || !shares ? (
+          {isBank(co) ? (
+            <EmptyState
+              message="A free cash flow DCF does not apply to a bank."
+              hint="Deposits and loans run through a bank's operating cash flow, so its free cash flow swings by billions without saying anything about its value. Compare price to book and return on equity in the peer comparables module instead."
+            />
+          ) : !result || !shares || baseFcf <= 0 ? (
             <EmptyState
               message="The DCF cannot be computed for this symbol."
               hint="It needs a share count and a positive free cash flow figure. Loss-making or cash-burning companies are better approached through the peer comparables module."
@@ -431,7 +435,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
               z: sensitivity.grid,
               x: sensitivity.gRange.map((g) => `${(g * 100).toFixed(1)}%`),
               y: sensitivity.wRange.map((w) => `${(w * 100).toFixed(1)}%`),
-              colorscale: "RdYlGn",
+              colorscale: badToGood(theme),
               text: sensitivity.grid.map((row) => row.map((v) => (isNum(v) ? v.toFixed(0) : "—"))),
               texttemplate: "%{text}",
               textfont: { size: 11 },

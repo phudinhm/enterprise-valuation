@@ -4,11 +4,12 @@
 // of one becomes the other, and what it costs to keep the business running.
 
 import { useMemo } from "react";
-import { Section, KpiGrid, Note, EmptyState } from "@/components/ui/primitives";
+import { Banner, Section, KpiGrid, Note, EmptyState } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import { bars, line, waterfall, CATEGORY_AXIS, csvFrom } from "@/components/modules/shared";
-import { col, isEmpty, last, toDisplay, yearLabels } from "@/lib/data/frame";
+import { alignTo, col, isEmpty, last, toDisplay, yearLabels } from "@/lib/data/frame";
 import { asPct, isNum, money, pickNum, price as fmtPrice, ratio, safeDiv, toneFor } from "@/lib/format";
+import { isBank, leverageMultiple } from "@/lib/analytics/scorecard";
 import type { ModuleProps } from "@/components/modules/types";
 
 export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: ModuleProps) {
@@ -25,7 +26,7 @@ export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: Mod
     // Capex is reported negative, so free cash flow is an addition.
     fcf = ocf.map((v, i) => (isNum(v) ? v + (isNum(capex[i]) ? (capex[i] as number) : 0) : null));
   }
-  const ni = col(incD, "Net Income");
+  const ni = alignTo(incD, cfD.periods, "Net Income");
 
   const lOcf = last(cfD, "Operating Cash Flow");
   const lFcf = fcf ? [...fcf].reverse().find(isNum) ?? null : null;
@@ -54,6 +55,8 @@ export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: Mod
         title="Does the profit turn into cash?"
         sub="Accounting profit is an opinion; cash is a fact. This section tests how much of one becomes the other."
       />
+
+      {isBank(co) ? <BankWarning /> : null}
 
       <KpiGrid
         id="cashflow-headline"
@@ -106,7 +109,7 @@ export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: Mod
           why="One year below the line is normal for a fast-growing business building receivables and inventory. Several years below it is the classic pattern behind an earnings disappointment."
           data={[
             ...(ocf ? [bars(x, ocf, "Operating cash flow", theme.success)] : []),
-            ...(ni ? [line(yearLabels(incD.periods), ni, "Net income", theme.accent, { width: 2.5, dash: "dot", mode: "lines+markers" })] : []),
+            ...(ni ? [line(x, ni, "Net income", theme.accent, { width: 2.5, dash: "dot", mode: "lines+markers" })] : []),
           ]}
           layout={{ xaxis: CATEGORY_AXIS, yaxis: { title: sym } }}
           csv={csvFrom(x, { ...(ocf ? { "Operating cash flow": ocf } : {}), ...(ni ? { "Net income": ni } : {}) })}
@@ -206,9 +209,19 @@ export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: Mod
                 ? "only just"
                 : "not at all — the shortfall is being financed"
           }.`,
-          `- Cross-check the leverage read against net debt / EBITDA of ${ratio(safeDiv(co.netDebt, pickNum(co.info, "ebitda")))} on the dashboard before drawing a conclusion.`,
+          `- Cross-check the leverage read against net debt / EBITDA of ${ratio(leverageMultiple(co))} on the dashboard before drawing a conclusion.`,
         ].join("\n")}
       />
     </>
+  );
+}
+
+function BankWarning() {
+  return (
+    <Banner tone="warn">
+      This is a bank. Its operating cash flow is mostly customer deposits and trading balances moving in and
+      out, so free cash flow, cash conversion and enterprise value below do not describe its earnings. Net
+      interest margin, return on equity and price to book are the measures to use.
+    </Banner>
   );
 }

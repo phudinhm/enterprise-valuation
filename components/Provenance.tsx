@@ -190,12 +190,26 @@ export default function Provenance({
       "Computed locally",
       `${company.derived.length} field(s)${company.derived.length ? ` — ${company.derived.join(", ")}` : ""}`,
     ],
+    ["Lines filled from SEC filings", company.filledLines.length ? company.filledLines.join(", ") : "none"],
+    ["Lines computed from other lines", company.computedLines.length ? company.computedLines.join(", ") : "none"],
     ["Symbol resolved", `${company.ticker} · ${marketLabel(company.ticker)}`],
     [
-      "Reporting currency",
+      "Accounts kept in",
+      company.statementCurrency +
+        (company.statementCurrency !== nativeCurrency && company.statementFx !== null
+          ? `, restated to ${nativeCurrency} at ${company.statementFx.toPrecision(5)}`
+          : ""),
+    ],
+    [
+      "Risk-free rate",
+      `${(company.riskFreeRate * 100).toFixed(2)}% (${company.riskFreeLive ? "live US 10-year yield" : "default; live yield unavailable"})`,
+    ],
+    [
+      "Display currency",
       `${nativeCurrency} → ${targetCurrency}${nativeCurrency !== targetCurrency ? ` at ${fx.toFixed(4)}` : ""}`,
     ],
     ["Statement basis", basis],
+    ["Annual periods held", String(company.annual.inc.periods.length)],
     [
       "Latest annual period",
       company.annual.inc.periods.length ? fmtDate(company.annual.inc.periods.at(-1)!) : NA,
