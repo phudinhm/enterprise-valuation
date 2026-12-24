@@ -34,6 +34,7 @@ export function styledLayout(
     paper_bgcolor: "rgba(0,0,0,0)",
     plot_bgcolor: "rgba(0,0,0,0)",
     colorway: plotSequence(theme),
+    barcornerradius: 5,
     margin: (layout.margin as object) ?? { l: 58, r: 16, t: 30, b: 44 },
     hoverlabel: {
       font_family: "IBM Plex Mono, monospace",

@@ -28,15 +28,16 @@ h1{font-size:27px;margin:0 0 4px;letter-spacing:-.02em}
 h2{font-size:18px;margin:34px 0 4px;padding-top:14px;border-top:1px solid #e4e7f0;letter-spacing:-.01em}
 .secsub{color:#5f6980;font-size:13px;margin:0 0 14px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:12px 0}
-.kpi{border:1px solid #e4e7f0;border-radius:10px;padding:12px 14px}
+.kpi{border:1px solid #e4e7f0;border-radius:16px;padding:12px 14px}
 .kpi .l{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#5f6980;font-weight:600}
 .kpi .v{font-family:'IBM Plex Mono',monospace;font-size:21px;font-weight:600;margin-top:4px}
 .kpi .s{font-size:11.5px;color:#5f6980;margin-top:4px}
-.note{border:1px solid #e4e7f0;border-left:3px solid #3d3ab0;background:#f7f8fd;
-      border-radius:8px;padding:12px 15px;margin:12px 0;font-size:13.5px}
-.note.pos{border-left-color:#0f8f5c;background:#f2fbf6}
-.note.neg{border-left-color:#cf2c1e;background:#fdf5f4}
-.note.warn{border-left-color:#b8760a;background:#fffaef}
+.note{position:relative;border:1px solid #e4e7f0;background:#f7f8fd;
+      border-radius:14px;padding:12px 15px 12px 22px;margin:12px 0;font-size:13.5px}
+.note::before{content:"";position:absolute;left:8px;top:12px;bottom:12px;width:3px;border-radius:999px;background:var(--tone,#3d3ab0)}
+.note.pos{--tone:#0f8f5c;background:#f2fbf6}
+.note.neg{--tone:#cf2c1e;background:#fdf5f4}
+.note.warn{--tone:#b8760a;background:#fffaef}
 .note p{margin:0 0 8px}.note ul{margin:6px 0 7px 19px;padding:0}.note li{margin-bottom:6px}
 .cap{font-size:12.5px;color:#5f6980;border-top:1px solid #e4e7f0;padding-top:7px;margin:2px 0 20px}
 .cap b{color:#14172a}.capn{font-family:'IBM Plex Mono',monospace;color:#3d3ab0;margin-right:6px}
@@ -48,7 +49,7 @@ th{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:#5f6980;
 .foot{margin-top:44px;border-top:1px solid #e4e7f0;padding-top:14px;font-size:11.5px;color:#8b93a7}
 .chart{width:100%;height:400px}
 .chart-fallback{display:flex;align-items:center;justify-content:center;height:100%;
-  border:1px dashed #e4e7f0;border-radius:10px;color:#5f6980;font-size:12.5px;text-align:center;padding:0 24px}
+  border:1px dashed #e4e7f0;border-radius:16px;color:#5f6980;font-size:12.5px;text-align:center;padding:0 24px}
 `;
 
 function escapeHtml(s: string): string {

@@ -206,6 +206,7 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
                     // plotly has no built-in "RdYlGn"; naming it silently drew high margins in red.
                     colorscale: [[0, "#b8433a"], [0.5, "#d9a441"], [1, "#22805a"]],
                     cmid: 10,
+                    cornerradius: 6,
                   },
                   textinfo: "label+percent root",
                   hovertemplate: "%{label}<br>%{value:,.0f}<extra></extra>",
