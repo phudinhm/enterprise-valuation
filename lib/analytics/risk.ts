@@ -55,7 +55,8 @@ export function dailyReturns(closes: number[]): number[] {
 /** Every day's distance below the running peak, as a fraction. */
 export function drawdownSeries(closes: number[]): number[] {
   const out: number[] = [];
-  let peak = -Infinity;
+  // The starting price is itself a peak: a fall on day one is a drawdown.
+  let peak = 1;
   let cum = 1;
   const rets = dailyReturns(closes);
   for (const r of rets) {
@@ -72,7 +73,9 @@ export function riskStats(closes: number[]): RiskStats | null {
   const mean = ret.reduce((a, b) => a + b, 0) / ret.length;
   const sd = stdev(ret, 1) ?? 0;
   const dd = drawdownSeries(closes);
-  const downside = stdev(ret.filter((r) => r < 0), 1);
+  // Downside deviation against a zero target, over every day: the spread of the
+  // losing days alone would call a steady string of equal losses riskless.
+  const downside = Math.sqrt(ret.reduce((a, r) => a + Math.min(r, 0) ** 2, 0) / ret.length);
   const downsideAnnual = downside ? downside * Math.sqrt(252) : null;
   const cut = quantile(ret, 0.05);
   const tail = cut === null ? [] : ret.filter((r) => r <= cut);
@@ -120,6 +123,14 @@ export interface Simulation {
   finals: number[];
 }
 
+/** Linear-interpolated quantile of an already sorted array. */
+function sortedQuantile(sorted: Float64Array, q: number): number {
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return (sorted[lo] ?? 0) + ((sorted[hi] ?? 0) - (sorted[lo] ?? 0)) * (pos - lo);
+}
+
 /** Geometric random walk, generated column by column so only one day of paths
  *  is held at a time — a 10,000-path, two-year run never materialises a
  *  full matrix. */
@@ -127,7 +138,8 @@ export function simulatePaths(
   lastPrice: number, mu: number, sigma: number, days: number, paths: number, seed: number,
 ): Simulation {
   const rand = seededRandom(seed);
-  let current = new Float64Array(paths).fill(lastPrice);
+  const current = new Float64Array(paths).fill(lastPrice);
+  const scratch = new Float64Array(paths);
   const bands: Simulation = { p5: [], p25: [], p50: [], p75: [], p95: [], finals: [] };
 
   for (let d = 0; d < days; d++) {
@@ -136,13 +148,17 @@ export function simulatePaths(
       current[p] *= 1 + (mu + sigma * z1);
       if (p + 1 < paths) current[p + 1] *= 1 + (mu + sigma * z2);
     }
-    const sorted = Array.from(current).sort((a, b) => a - b);
-    bands.p5.push(quantile(sorted, 0.05) ?? 0);
-    bands.p25.push(quantile(sorted, 0.25) ?? 0);
-    bands.p50.push(quantile(sorted, 0.5) ?? 0);
-    bands.p75.push(quantile(sorted, 0.75) ?? 0);
-    bands.p95.push(quantile(sorted, 0.95) ?? 0);
-    if (d === days - 1) bands.finals = sorted;
+    // One native typed-array sort per day, then read the bands straight off it.
+    // Sorting a plain array with a comparator, then re-sorting inside each of
+    // five quantile calls, cost more than the simulation itself.
+    scratch.set(current);
+    scratch.sort();
+    bands.p5.push(sortedQuantile(scratch, 0.05));
+    bands.p25.push(sortedQuantile(scratch, 0.25));
+    bands.p50.push(sortedQuantile(scratch, 0.5));
+    bands.p75.push(sortedQuantile(scratch, 0.75));
+    bands.p95.push(sortedQuantile(scratch, 0.95));
+    if (d === days - 1) bands.finals = Array.from(scratch);
   }
   return bands;
 }

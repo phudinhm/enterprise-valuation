@@ -32,9 +32,10 @@ export default function PriceDynamics({ co, fx, sym, theme, period, periodLabel,
     `/api/news?ticker=${encodeURIComponent(co.ticker)}&sector=${encodeURIComponent(co.sector)}`,
   );
 
-  const bars = (data?.bars ?? []).filter((b) => isNum(b.close));
-  const dates = bars.map((b) => b.date);
-  const prices = bars.map((b) => (b.close as number) * fx);
+  const { bars, dates, prices } = useMemo(() => {
+    const kept = (data?.bars ?? []).filter((b) => isNum(b.close));
+    return { bars: kept, dates: kept.map((b) => b.date), prices: kept.map((b) => (b.close as number) * fx) };
+  }, [data, fx]);
   const shares = co.shares ?? 1;
   const marketCaps = prices.map((p) => p * shares);
 

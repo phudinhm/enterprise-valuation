@@ -28,6 +28,8 @@ let session: Session | null = null;
 let inFlight: Promise<Session | null> | null = null;
 
 const SESSION_TTL_MS = 30 * 60 * 1000;
+const RETRY_AFTER_FAILURE_MS = 60 * 1000;
+let failedAt = 0;
 
 /** Hosts that hand out the A1/A3 cookies the crumb endpoint checks. The first
  *  is the one `yfinance` uses; it answers 404 but still sets the cookie. It is
@@ -66,6 +68,7 @@ async function negotiate(): Promise<Session | null> {
   for (const seedUrl of COOKIE_SEEDS) {
     try {
       const seed = await fetch(seedUrl, {
+        signal: AbortSignal.timeout(5000),
         headers: { "User-Agent": UA, Accept: "text/html,*/*" },
         cache: "no-store",
         redirect: "follow",
@@ -102,9 +105,11 @@ async function negotiate(): Promise<Session | null> {
 
 async function getSession(force = false): Promise<Session | null> {
   if (!force && session && Date.now() - session.obtainedAt < SESSION_TTL_MS) return session;
+  if (Date.now() - failedAt < RETRY_AFTER_FAILURE_MS) return null;
   if (!inFlight) {
     inFlight = negotiate().then((s) => {
       session = s;
+      failedAt = s ? 0 : Date.now();
       inFlight = null;
       return s;
     });
@@ -160,6 +165,8 @@ function toIsoMinute(ts: number): string {
 export interface ChartData {
   bars: PriceBar[];
   meta: Record<string, unknown>;
+  /** Every dividend in the range, whatever the bar interval. */
+  dividends?: { date: string; amount: number }[];
 }
 
 /** Daily-or-longer history is returned split- and dividend-adjusted, matching
@@ -174,6 +181,13 @@ export async function fetchChart(
     includePrePost: "false",
     events: "div,split",
   });
+  // With range=max the source answers in quarterly bars whatever interval is
+  // asked for. Explicit start and end dates get the daily history.
+  if (range === "max" && interval === "1d") {
+    params.delete("range");
+    params.set("period1", "-2208988800");
+    params.set("period2", String(Math.floor(Date.now() / 86400000 + 1) * 86400));
+  }
   const url = `${QUERY1}/v8/finance/chart/${encodeURIComponent(ticker)}?${params}`;
   const data = await retry(() => getJson<ChartResponse>(url, { revalidate }));
   const result = data.chart?.result?.[0];
@@ -208,7 +222,10 @@ export async function fetchChart(
     });
   });
 
-  return { bars, meta: result.meta ?? {} };
+  const paid = Object.entries(dividends)
+    .map(([date, amount]) => ({ date, amount }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { bars, meta: result.meta ?? {}, dividends: paid };
 }
 
 /** The lightweight quote fields the chart endpoint carries in its metadata.
@@ -218,7 +235,7 @@ export function metaToFastInfo(meta: Record<string, unknown>): Info {
   const n = (k: string) => (isNum(meta[k]) ? (meta[k] as number) : null);
   return {
     last_price: n("regularMarketPrice"),
-    previous_close: n("chartPreviousClose") ?? n("previousClose"),
+    previous_close: n("previousClose"),
     year_high: n("fiftyTwoWeekHigh"),
     year_low: n("fiftyTwoWeekLow"),
     fifty_day_average: n("fiftyDayAverage"),
@@ -300,6 +317,7 @@ export async function fetchInfo(ticker: string, revalidate = 900): Promise<Info>
 // indistinguishable downstream.
 const INCOME_KEYS: [string, string][] = [
   ["TotalRevenue", "Total Revenue"],
+  ["OperatingRevenue", "Operating Revenue"],
   ["CostOfRevenue", "Cost Of Revenue"],
   ["GrossProfit", "Gross Profit"],
   ["OperatingExpense", "Operating Expense"],
@@ -424,11 +442,40 @@ function buildStatement(
   return Object.keys(rows).length ? { periods, rows } : EMPTY_STATEMENT;
 }
 
+/** The currency stamped on the latest reported value of a headline line. */
+function reportedCurrency(results: TimeseriesEntry[], ...types: string[]): string | undefined {
+  for (const type of types) {
+    const rows = results.find((e) => e?.meta?.type?.[0] === type)?.[type];
+    if (!Array.isArray(rows)) continue;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const code = (rows[i] as { currencyCode?: unknown } | null)?.currencyCode;
+      if (typeof code === "string" && code) return code;
+    }
+  }
+  return undefined;
+}
+
 /** Derive the lines Yahoo sometimes omits but that every module expects. */
 export function completeStatements(s: Statements): Statements {
   const { inc, cf } = s;
 
   if (inc.periods.length) {
+    // The provider has been returning nothing at all for total revenue, which
+    // silently emptied growth, margins and both screening scores. Operating
+    // revenue is the same figure for most filers; gross profit plus cost of
+    // revenue rebuilds it where that is missing too.
+    const operating = inc.rows["Operating Revenue"];
+    const gross = inc.rows["Gross Profit"];
+    const cost = inc.rows["Cost Of Revenue"];
+    const revenue = inc.periods.map((_, i) => {
+      const reported = inc.rows["Total Revenue"]?.[i] ?? operating?.[i];
+      if (isNum(reported)) return reported;
+      const g = gross?.[i];
+      const c = cost?.[i];
+      return isNum(g) && isNum(c) ? g + c : null;
+    });
+    if (revenue.some(isNum)) inc.rows["Total Revenue"] = revenue;
+
     if (!inc.rows["Gross Profit"] && inc.rows["Total Revenue"] && inc.rows["Cost Of Revenue"]) {
       inc.rows["Gross Profit"] = inc.periods.map((_, i) => {
         const r = inc.rows["Total Revenue"][i];
@@ -451,7 +498,26 @@ export function completeStatements(s: Statements): Statements {
     });
   }
 
-  return s;
+  return {
+    ...s,
+    inc: dropHollowPeriods(s.inc, ["Total Revenue", "Net Income", "Operating Income"]),
+    bs: dropHollowPeriods(s.bs, ["Total Assets"]),
+    cf: dropHollowPeriods(s.cf, ["Operating Cash Flow"]),
+  };
+}
+
+/** The source returns years that carry only a stray line or two. A period with
+ *  none of the headline figures draws as an empty column, so it is removed. */
+function dropHollowPeriods(s: Statement, headline: string[]): Statement {
+  const keep = s.periods
+    .map((_, i) => i)
+    .filter((i) => headline.some((name) => isNum(s.rows[name]?.[i])));
+  // A statement with no headline line at all is left as it came.
+  if (!keep.length || keep.length === s.periods.length) return s;
+  return {
+    periods: keep.map((i) => s.periods[i]),
+    rows: Object.fromEntries(Object.entries(s.rows).map(([name, v]) => [name, keep.map((i) => v[i])])),
+  };
 }
 
 export async function fetchStatements(
@@ -481,6 +547,7 @@ export async function fetchStatements(
     inc: buildStatement(results, INCOME_KEYS, prefix),
     bs: buildStatement(results, BALANCE_KEYS, prefix),
     cf: buildStatement(results, CASHFLOW_KEYS, prefix),
+    currency: reportedCurrency(results, `${prefix}TotalAssets`, `${prefix}TotalRevenue`),
   });
 }
 
@@ -735,7 +802,7 @@ export async function fetchNews(ticker: string, maxItems = 6): Promise<NewsItem[
  *  documented constant so the DCF never dies on a network hiccup. */
 export async function fetchRiskFreeRate(notes?: Notes): Promise<number> {
   try {
-    const { bars } = await fetchChart("%5ETNX", "5d", "1d", 1800);
+    const { bars } = await fetchChart("^TNX", "5d", "1d", 1800);
     const closes = bars.map((b) => b.close).filter(isNum) as number[];
     if (closes.length) {
       const v = closes[closes.length - 1] / 100;

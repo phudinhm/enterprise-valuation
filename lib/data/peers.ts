@@ -7,13 +7,29 @@ import { parallelMap, settle, Notes } from "@/lib/data/http";
 import { fetchInfo, fetchChart, fetchStatements, fetchTopHoldings, fetchFxRate } from "@/lib/data/yahoo";
 import { median, latestRow, isEmpty } from "@/lib/data/frame";
 import { SECTOR_ETF_MAP, marketLabel } from "@/lib/constants";
+import { alignInfo, majorUnit, needsAlignment } from "@/lib/data/currency";
 import type { Info, PeerRow, LeaderRow, IndustryBenchmark } from "@/lib/data/types";
 
-/** Resolve one FX multiplier per distinct currency, not one per holding. */
-async function fxMap(currencies: Set<string>, target: string): Promise<Record<string, number>> {
+/** Resolve one FX multiplier per distinct currency, not one per holding. A pair
+ *  that cannot be resolved stays null: a silent 1:1 would misstate the row. */
+async function fxMap(currencies: Set<string>, target: string): Promise<Record<string, number | null>> {
   const list = [...currencies];
-  const rates = await parallelMap(list, async (c) => (await fetchFxRate(c, target)) ?? 1, 6);
+  const rates = await parallelMap(list, (c) => fetchFxRate(c, target), 6);
   return Object.fromEntries(list.map((c, i) => [c, rates[i]]));
+}
+
+/** Quote snapshots with each company's filing figures restated into the
+ *  currency its shares trade in. */
+async function loadAlignedInfos(tickers: string[]): Promise<Info[]> {
+  const infos = await loadInfos(tickers);
+  return parallelMap(infos, async (i) => {
+    const quote = (i.currency as string) || "USD";
+    const reporting = (i.financialCurrency as string) || majorUnit(quote);
+    if (!needsAlignment(quote, reporting)) return i;
+    const rate = await fetchFxRate(reporting, quote);
+    const price = pickNum(i, "currentPrice", "regularMarketPrice", "previousClose");
+    return alignInfo(i, { quote, reporting, rate, price });
+  }, 6);
 }
 
 async function loadInfos(tickers: string[], notes?: Notes): Promise<Info[]> {
@@ -68,7 +84,7 @@ export async function tickerNames(tickers: string[]): Promise<Record<string, str
  *  rather than plotted, because one 4,000x P/E flattens every other bar. */
 export async function loadComparables(tickers: string[], targetCurrency: string): Promise<PeerRow[]> {
   if (!tickers.length) return [];
-  const infos = await loadInfos(tickers);
+  const infos = await loadAlignedInfos(tickers);
   const currencies = new Set(infos.map((i) => (i.currency as string) || "USD"));
   const fx = await fxMap(currencies, targetCurrency);
 
@@ -78,7 +94,8 @@ export async function loadComparables(tickers: string[], targetCurrency: string)
     if (!i || !Object.keys(i).length) return;
     const price = pickNum(i, "currentPrice", "regularMarketPrice", "previousClose");
     if (!isNum(price)) return;
-    const rate = fx[(i.currency as string) || "USD"] ?? 1;
+    const currency = (i.currency as string) || "USD";
+    const rate = fx[currency] ?? null;
 
     let pe = pickNum(i, "trailingPE");
     if (isNum(pe) && (pe > 500 || pe < 0)) pe = null;
@@ -92,21 +109,23 @@ export async function loadComparables(tickers: string[], targetCurrency: string)
     rows.push({
       ticker: t,
       name: (i.shortName as string) || (i.longName as string) || t,
-      price: price * rate,
+      price: rate === null ? null : price * rate,
+      currency,
+      fx: rate,
       pe,
       forwardPe: pickNum(i, "forwardPE"),
       pb: pickNum(i, "priceToBook"),
-      evSales: pickNum(i, "priceToSalesTrailing12Months"),
+      evSales: pickNum(i, "enterpriseToRevenue"),
       evEbitda,
       fcfYield: isNum(fcf) && isNum(mcap) ? (safeDiv(fcf, mcap) ?? 0) * 100 : null,
       opMargin: asPoints("operatingMargins"),
       roe: asPoints("returnOnEquity"),
       revenueGrowth: asPoints("revenueGrowth"),
-      netDebtEbitda: safeDiv(
-        (pickNum(i, "totalDebt") ?? 0) - (pickNum(i, "totalCash") ?? 0),
-        pickNum(i, "ebitda"),
-      ),
-      marketCap: isNum(mcap) ? mcap * rate : null,
+      // Negative EBITDA would read as negative leverage, i.e. as net cash.
+      netDebtEbitda: (pickNum(i, "ebitda") ?? 0) > 0 && isNum(i.totalDebt)
+        ? safeDiv((i.totalDebt as number) - (pickNum(i, "totalCash") ?? 0), pickNum(i, "ebitda"))
+        : null,
+      marketCap: isNum(mcap) && rate !== null ? mcap * rate : null,
     });
   });
   return rows;
@@ -118,7 +137,7 @@ export async function loadLeaderboard(
   tickers: string[], targetCurrency: string, asOf: string,
 ): Promise<LeaderRow[]> {
   if (!tickers.length) return [];
-  const infos = await loadInfos(tickers);
+  const infos = await loadAlignedInfos(tickers);
   const currencies = new Set(infos.map((i) => (i.currency as string) || "USD"));
   const fx = await fxMap(currencies, targetCurrency);
 
@@ -146,18 +165,20 @@ export async function loadLeaderboard(
     if (!i || !Object.keys(i).length) return;
     const price = closes[idx] ?? pickNum(i, "currentPrice", "regularMarketPrice", "previousClose");
     if (!isNum(price)) return;
-    const rate = fx[(i.currency as string) || "USD"] ?? 1;
-    const shares = pickNum(i, "sharesOutstanding", "impliedSharesOutstanding") ?? 0;
+    const rate = fx[(i.currency as string) || "USD"] ?? null;
+    if (rate === null) return;
+    const shares = pickNum(i, "sharesOutstanding", "impliedSharesOutstanding");
+    const revenue = pickNum(i, "totalRevenue");
     rows.push({
       ticker: t,
       name: (i.longName as string) || (i.shortName as string) || t,
       market: marketLabel(t),
       industry: (i.industry as string) || "—",
       price: price * rate,
-      marketCap: price * shares * rate,
-      revenue: (pickNum(i, "totalRevenue") ?? 0) * rate,
+      marketCap: isNum(shares) ? price * shares * rate : null,
+      revenue: isNum(revenue) ? revenue * rate : null,
       netMargin: isNum(i.profitMargins) ? (i.profitMargins as number) * 100 : null,
-      shares,
+      shares: shares ?? 0,
       fx: rate,
     });
   });

@@ -136,6 +136,10 @@ function secSeries(
     Object.assign(pool, facts.facts?.[ns] ?? {});
   }
   const forms = annual ? ANNUAL_FORMS : QUARTER_FORMS;
+  // Filers switch tags over the years (revenue especially), so the tag with the
+  // most recent figure wins rather than the first one that has any figure.
+  let best: Map<string, number> | null = null;
+  let bestEnd = "";
 
   for (const tag of tags) {
     const node = pool[tag];
@@ -154,11 +158,21 @@ function secSeries(
         }
         out.set(e.end, e.val);
       }
-      if (out.size) return out;
+      if (!out.size) continue;
+      const newest = [...out.keys()].sort().pop()!;
+      if (newest > bestEnd) {
+        best = out;
+        bestEnd = newest;
+      }
+      break;
     }
   }
-  return null;
+  return best;
 }
+
+/** The cover-page share count is dated when the filing was signed, not at the
+ *  period end, so it must not create a balance sheet period of its own. */
+const UNDATED_LINES = new Set(["Ordinary Shares Number"]);
 
 function buildFromFacts(
   facts: CompanyFacts, mappings: Record<string, string[]>[], instant: boolean, annual: boolean,
@@ -170,14 +184,24 @@ function buildFromFacts(
       const series = secSeries(facts, tags, instant, annual);
       if (!series) continue;
       byLine.set(name, series);
-      for (const key of series.keys()) periodSet.add(key);
+      if (!UNDATED_LINES.has(name)) for (const key of series.keys()) periodSet.add(key);
     }
   }
   const periods = [...periodSet].sort();
   if (!periods.length) return EMPTY_STATEMENT;
   const rows: Record<string, (number | null)[]> = {};
   for (const [name, series] of byLine) {
-    rows[name] = periods.map((p) => series.get(p) ?? null);
+    if (!UNDATED_LINES.has(name)) {
+      rows[name] = periods.map((p) => series.get(p) ?? null);
+      continue;
+    }
+    // Attach to the period the filing covered: the first date within the
+    // following four months of each period end.
+    const dates = [...series.keys()].sort();
+    rows[name] = periods.map((p) => {
+      const hit = dates.find((d) => d >= p && (Date.parse(d) - Date.parse(p)) / 86400000 <= 125);
+      return hit ? series.get(hit)! : null;
+    });
   }
   return { periods, rows };
 }

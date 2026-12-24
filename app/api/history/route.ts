@@ -13,5 +13,5 @@ export async function GET(request: Request) {
   const interval = params.get("interval") || INTERVALS[period] || "1d";
   const notes = new Notes();
   const { bars, source } = await loadHistory(ticker, period, interval, notes);
-  return json({ bars, source, errors: notes.list() }, 300);
+  return json({ bars, source, errors: notes.list() }, bars.length ? 300 : 0);
 }

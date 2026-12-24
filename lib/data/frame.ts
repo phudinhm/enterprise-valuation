@@ -18,6 +18,8 @@ export interface Statements {
   inc: Statement;
   bs: Statement;
   cf: Statement;
+  /** ISO code the figures are reported in, when the source states it. */
+  currency?: string;
 }
 
 export const EMPTY_STATEMENTS: Statements = {
@@ -122,15 +124,33 @@ export function toDisplay(s: Statement | null | undefined, rate: number): Statem
   return { periods: s.periods, rows };
 }
 
+/** Lines that are a level or an average rather than a flow, so a trailing
+ *  year takes one quarter's figure instead of adding four of them up. */
+const TTM_LATEST = new Set([
+  "Basic Average Shares", "Diluted Average Shares", "Tax Rate For Calcs", "End Cash Position",
+]);
+const TTM_FIRST = new Set(["Beginning Cash Position"]);
+
+/** True when the last four periods are consecutive quarters: three quarters
+ *  apart, roughly 273 days, from the first quarter end to the last. */
+export function hasFourConsecutiveQuarters(periods: string[]): boolean {
+  if (periods.length < 4) return false;
+  const span = (Date.parse(periods[periods.length - 1]) - Date.parse(periods[periods.length - 4])) / 86400000;
+  return span >= 240 && span <= 310;
+}
+
 /** Trailing-twelve-month flow statement: the last four reported quarters
- *  summed, stamped with the latest quarter end. */
+ *  summed, stamped with the latest quarter end. A missing quarter yields
+ *  nothing rather than a three-quarter total presented as a full year. */
 export function ttmFromQuarters(s: Statement | null | undefined): Statement {
-  if (!s || s.periods.length === 0) return EMPTY_STATEMENT;
-  const startIdx = Math.max(0, s.periods.length - 4);
+  if (!s || !hasFourConsecutiveQuarters(s.periods)) return EMPTY_STATEMENT;
+  const startIdx = s.periods.length - 4;
   const rows: Record<string, (number | null)[]> = {};
   for (const [name, series] of Object.entries(s.rows)) {
-    const window = series.slice(startIdx).filter(isNum) as number[];
-    rows[name] = [window.length ? window.reduce((a, b) => a + b, 0) : null];
+    const window = series.slice(startIdx);
+    if (TTM_LATEST.has(name)) rows[name] = [window[3] ?? null];
+    else if (TTM_FIRST.has(name)) rows[name] = [window[0] ?? null];
+    else rows[name] = [window.every(isNum) ? (window as number[]).reduce((a, b) => a + b, 0) : null];
   }
   return { periods: [s.periods[s.periods.length - 1]], rows };
 }

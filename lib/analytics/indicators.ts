@@ -79,31 +79,32 @@ export function rollingStd(values: (number | null)[], window: number): (number |
   return out;
 }
 
-/** Wilder's RSI as the source computed it: simple rolling means of gains and
- *  losses over 14 periods. */
+/** Wilder's RSI: seeded with the simple mean of the first `window` changes,
+ *  then smoothed, which is what charting platforms quote. */
 export function rsi(closes: (number | null)[], window = 14): (number | null)[] {
-  const gains: (number | null)[] = [null];
-  const losses: (number | null)[] = [null];
+  const out: (number | null)[] = new Array(closes.length).fill(null);
+  let avgGain = 0;
+  let avgLoss = 0;
+  let seen = 0;
   for (let i = 1; i < closes.length; i++) {
     const a = closes[i];
     const b = closes[i - 1];
-    if (!isNum(a) || !isNum(b)) {
-      gains.push(null);
-      losses.push(null);
-      continue;
+    if (!isNum(a) || !isNum(b)) continue;
+    const gain = Math.max(a - b, 0);
+    const loss = Math.max(b - a, 0);
+    seen++;
+    if (seen <= window) {
+      avgGain += gain / window;
+      avgLoss += loss / window;
+      if (seen < window) continue;
+    } else {
+      avgGain = (avgGain * (window - 1) + gain) / window;
+      avgLoss = (avgLoss * (window - 1) + loss) / window;
     }
-    const delta = a - b;
-    gains.push(Math.max(delta, 0));
-    losses.push(Math.max(-delta, 0));
+    if (avgLoss === 0) out[i] = avgGain === 0 ? 50 : 100;
+    else out[i] = 100 - 100 / (1 + avgGain / avgLoss);
   }
-  const avgGain = sma(gains, window);
-  const avgLoss = sma(losses, window);
-  return closes.map((_, i) => {
-    const g = avgGain[i];
-    const l = avgLoss[i];
-    if (!isNum(g) || !isNum(l) || l === 0) return isNum(g) && l === 0 ? 100 : null;
-    return 100 - 100 / (1 + g / l);
-  });
+  return out;
 }
 
 export function enrich(bars: Bar[]): EnrichedBars {

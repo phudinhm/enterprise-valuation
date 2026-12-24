@@ -31,9 +31,12 @@ export default function RiskScenarios({ co, fx, sym, theme, explainOpen }: Modul
     `/api/history?ticker=${encodeURIComponent(co.ticker)}&period=2y&interval=1d`,
   );
 
-  const bars = data?.bars ?? [];
-  const closes = bars.map((b) => b.close).filter(isNum) as number[];
-  const dates = bars.filter((b) => isNum(b.close)).map((b) => b.date);
+  // Held steady between renders, so the statistics and the 10,000-path
+  // simulation below are only recomputed when the history itself changes.
+  const { closes, dates } = useMemo(() => {
+    const priced = (data?.bars ?? []).filter((b) => isNum(b.close));
+    return { closes: priced.map((b) => b.close as number), dates: priced.map((b) => b.date) };
+  }, [data]);
 
   const risk = useMemo(() => (closes.length > 2 ? riskStats(closes) : null), [closes]);
   const returns = useMemo(() => dailyReturns(closes), [closes]);

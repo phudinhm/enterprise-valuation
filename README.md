@@ -100,7 +100,7 @@ scripts/        the verification suite
 
 ## Verification
 
-`npm run verify` runs 110 checks over the analytics engines: the DCF against a
+`npm run verify` runs 137 checks over the analytics engines: the DCF against a
 hand-computed annuity plus Gordon terminal, the reverse DCF against a growth
 rate it must recover, CAPM against its own definition, Altman Z and Piotroski F
 against worked examples, XIRR against a one-year round trip, TWRR against
@@ -109,6 +109,20 @@ the indicator library against series with known answers.
 
 The expected figures are derived from each model's definition, not captured from
 a previous run, so a change in behaviour fails rather than silently rebaselining.
+
+## Valuation choices
+
+* The DCF discounts cash flow to the firm (free cash flow plus after-tax
+  interest) at WACC, with mid-year discounting and a five-year fade to the
+  terminal rate. Stock-based compensation is deducted unless you switch it off.
+* Beta is held within 0.6 to 2.5. The default stage-1 growth is held to 15% and
+  to no more than 5 points above the multi-year revenue CAGR.
+* The risk-free rate is the US 10-year yield. For other currencies, set the
+  country and currency premium.
+* Lenders and insurers get a justified price-to-book in place of a DCF.
+* Filings in a currency other than the quote are converted at today's rate, and
+  so are portfolio costs and history, so currency moves are not part of those
+  returns.
 
 ## Data and limitations
 

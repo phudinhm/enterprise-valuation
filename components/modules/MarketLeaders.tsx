@@ -60,7 +60,7 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
     const series: Record<string, (number | null)[]> = {};
     for (const row of top) {
       const closes = closesData.series[row.ticker];
-      if (!closes) continue;
+      if (!closes || !row.shares) continue;
       series[row.ticker] = closes.map((v) => (isNum(v) ? v * row.shares * row.fx : null));
     }
     return { dates: closesData.dates, series };
@@ -203,7 +203,8 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
                       ...[...new Set(top.map((t) => t.market))].map(() => 10),
                       ...top.map((t) => t.netMargin ?? 10),
                     ],
-                    colorscale: "RdYlGn",
+                    // plotly has no built-in "RdYlGn"; naming it silently drew high margins in red.
+                    colorscale: [[0, "#b8433a"], [0.5, "#d9a441"], [1, "#22805a"]],
                     cmid: 10,
                   },
                   textinfo: "label+percent root",

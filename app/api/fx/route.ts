@@ -10,5 +10,5 @@ export async function GET(request: Request) {
   const rate = await fetchFxRate(from, to);
   // A null rate is a real answer: the caller falls back to the native currency
   // and says so, rather than silently applying a wrong 1:1 rate.
-  return json({ from, to, rate }, 1800);
+  return json({ from, to, rate }, rate === null ? 0 : 1800);
 }

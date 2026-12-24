@@ -89,30 +89,38 @@ export default function Plot({
   data, layout = {}, height = 340, theme, legend = "top", onPointClick, ariaLabel,
 }: PlotProps) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const drawn = useRef<HTMLDivElement | null>(null);
   const [failed, setFailed] = useState(false);
   const clickRef = useRef(onPointClick);
   clickRef.current = onPointClick;
 
+  // Callers build `data` and `layout` afresh on every render, so the redraw is
+  // keyed on their content: an unrelated state change leaves the chart alone.
+  const signature = JSON.stringify([data, layout, height, legend]);
+
   useEffect(() => {
     let disposed = false;
-    let element: HTMLDivElement | null = null;
 
     // Plotly is imported on demand so its bundle never lands in the initial
     // page payload — a reader on the guide page downloads no chart code at all.
     import("./plotly")
       .then((mod) => {
         const Plotly = mod.default;
-        if (disposed || !ref.current) return;
-        element = ref.current;
+        const element = ref.current;
+        if (disposed || !element) return;
+        drawn.current = element;
         const styled = styledLayout(layout, theme, height, legend);
         Plotly.react(element, data as never, styled as never, {
           displayModeBar: false,
           responsive: true,
           scrollZoom: false,
         });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const el = element as any;
+        el.removeAllListeners?.("plotly_click");
         if (clickRef.current) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (element as any).on?.("plotly_click", (event: any) => {
+          el.on?.("plotly_click", (event: any) => {
             const p = event?.points?.[0];
             if (p) clickRef.current?.({ x: p.x, y: p.y, pointIndex: p.pointIndex ?? 0 });
           });
@@ -122,13 +130,21 @@ export default function Plot({
 
     return () => {
       disposed = true;
-      if (element) {
-        import("./plotly")
-          .then((mod) => mod.default.purge(element as never))
-          .catch(() => {});
-      }
     };
-  }, [data, layout, theme, height, legend]);
+    // `data` and `layout` are covered by `signature`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature, theme]);
+
+  useEffect(
+    () => () => {
+      const element = drawn.current;
+      if (!element) return;
+      import("./plotly")
+        .then((mod) => mod.default.purge(element as never))
+        .catch(() => {});
+    },
+    [],
+  );
 
   if (failed) {
     return (

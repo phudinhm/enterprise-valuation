@@ -32,7 +32,7 @@ export default function InvestmentSimulator({ co, fx, sym, theme, explainOpen }:
     benchmark ? `/api/history?ticker=${benchmark}&period=max&interval=1d` : null,
   );
 
-  const all = (data?.bars ?? []).filter((b) => isNum(b.close));
+  const all = useMemo(() => (data?.bars ?? []).filter((b) => isNum(b.close)), [data]);
   const firstDay = all.length ? all[0].date : "";
   const lastDay = all.length ? all[all.length - 1].date : "";
 
@@ -46,9 +46,10 @@ export default function InvestmentSimulator({ co, fx, sym, theme, explainOpen }:
     return proposed < firstDay ? firstDay : proposed;
   }, [all, horizon, customStart, firstDay]);
 
-  const window = all.filter((b) => b.date >= startDay);
-  const dates = window.map((b) => b.date);
-  const prices = window.map((b) => (b.close as number) * fx);
+  const { dates, prices } = useMemo(() => {
+    const inWindow = all.filter((b) => b.date >= startDay);
+    return { dates: inWindow.map((b) => b.date), prices: inWindow.map((b) => (b.close as number) * fx) };
+  }, [all, startDay, fx]);
 
   const position = useMemo(
     () => (prices.length >= 5 ? simulatePosition(dates, prices, amount, monthly) : null),
@@ -91,7 +92,9 @@ export default function InvestmentSimulator({ co, fx, sym, theme, explainOpen }:
 
   let peak = -Infinity;
   let worstDd = 0;
-  for (const v of position.value) {
+  // Measured on the price, not the position's value: new contributions would
+  // otherwise paper over part of every fall.
+  for (const v of prices) {
     peak = Math.max(peak, v);
     if (peak > 0) worstDd = Math.min(worstDd, v / peak - 1);
   }
@@ -178,7 +181,7 @@ export default function InvestmentSimulator({ co, fx, sym, theme, explainOpen }:
           {
             label: "Deepest fall along the way",
             value: asPct(worstDd),
-            sub: "Largest drop from a peak while holding",
+            sub: "Largest price drop from a peak while holding",
             tone: toneFor(worstDd * 100, -20, -45),
             help: "The return is the destination; this is the journey. It is what would actually have tested your conviction.",
           },
@@ -268,7 +271,7 @@ export default function InvestmentSimulator({ co, fx, sym, theme, explainOpen }:
               ? `That is ${asPct(excess, 1, true)} against the same money in ${benchmark}. Beating a broad index over one specific window is not evidence of skill; the window matters enormously.`
               : "No benchmark was selected, so there is nothing here to say whether the return was good relative to simply owning the market."
           }`,
-          `- **The drawdown is the real test.** This position fell ${asPct(worstDd)} from its peak at the worst point. Returns are only collected by holders who did not sell there.`,
+          `- **The drawdown is the real test.** The price fell ${asPct(worstDd)} from its peak at the worst point. Returns are only collected by holders who did not sell there.`,
           "- **Past performance is a description, not a forecast.** The single largest determinant of the number above is the start date, which is why the rolling distribution matters more than the headline.",
         ].join("\n")}
       />

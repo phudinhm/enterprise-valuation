@@ -10,17 +10,31 @@ export interface DcfResult {
   pvExplicit: number;
   pvTerminal: number;
   terminalShare: number | null;
+  /** Value at the end of the forecast, before discounting. */
+  terminalValue: number;
   projectedFcf: number[];
   waccUsed: number;
+}
+
+/** Growth in the fade stage: a constant rate, or "fade" for a straight line
+ *  from the stage-1 rate down to the terminal rate. */
+export type FadeGrowth = number | "fade" | null;
+
+export interface DcfOptions {
+  years2?: number;
+  /** Cash arrives through the year rather than on its last day. */
+  midYear?: boolean;
 }
 
 /** Three-phase DCF: an explicit high-growth stage, a fade stage, then a
  *  Gordon-growth terminal value. */
 export function dcf(
-  fcf: Num, g1: Num, years1: number, g2: Num, wacc: Num, terminalG: Num,
-  netDebt: Num, shares: Num, years2 = 5,
+  fcf: Num, g1: Num, years1: number, g2: FadeGrowth, wacc: Num, terminalG: Num,
+  netDebt: Num, shares: Num, years2OrOptions: number | DcfOptions = 5,
 ): DcfResult | null {
   if (![fcf, g1, wacc, terminalG, shares].every(isNum) || !shares) return null;
+  const opts: DcfOptions = typeof years2OrOptions === "number" ? { years2: years2OrOptions } : years2OrOptions;
+  const years2 = Math.trunc(opts.years2 ?? 5);
   let w = wacc as number;
   const tg = terminalG as number;
   // Keep the Gordon denominator positive; a discount rate at or below the
@@ -33,17 +47,20 @@ export function dcf(
     cur *= 1 + (g1 as number);
     flows.push(cur);
   }
-  for (let i = 0; i < Math.trunc(years2); i++) {
-    cur *= 1 + (isNum(g2) ? g2 : 0);
+  for (let i = 1; i <= years2; i++) {
+    const rate = g2 === "fade"
+      ? (g1 as number) + ((tg - (g1 as number)) * i) / (years2 + 1)
+      : isNum(g2) ? g2 : 0;
+    cur *= 1 + rate;
     flows.push(cur);
   }
   if (!flows.length) return null;
 
   const n = flows.length;
-  const pvFlows = flows.map((f, i) => f / Math.pow(1 + w, i + 1));
+  const timing = opts.midYear ? 0.5 : 0;
+  const pvExplicit = flows.reduce((a, f, i) => a + f / Math.pow(1 + w, i + 1 - timing), 0);
   const terminal = (flows[n - 1] * (1 + tg)) / (w - tg);
-  const pvTerminal = terminal / Math.pow(1 + w, n);
-  const pvExplicit = pvFlows.reduce((a, b) => a + b, 0);
+  const pvTerminal = terminal / Math.pow(1 + w, n - timing);
   const ev = pvExplicit + pvTerminal;
   const equity = ev - (isNum(netDebt) ? netDebt : 0);
 
@@ -54,28 +71,26 @@ export function dcf(
     pvExplicit,
     pvTerminal,
     terminalShare: safeDiv(pvTerminal, ev),
+    terminalValue: terminal,
     projectedFcf: flows,
     waccUsed: w,
   };
 }
 
 /** Reverse DCF: the stage-1 growth rate that makes the model agree with today's
- *  market price — i.e. what the market is already assuming. */
+ *  share price. Value rises with growth, so a bisection finds it. */
 export function impliedGrowth(
-  price: Num, fcf: Num, years1: number, g2: Num, wacc: Num, terminalG: Num,
-  netDebt: Num, shares: Num,
+  price: Num, fcf: Num, years1: number, g2: FadeGrowth, wacc: Num, terminalG: Num,
+  netDebt: Num, shares: Num, options: DcfOptions = {},
 ): number | null {
-  if (!isNum(price) || price <= 0 || !isNum(shares) || !shares || !isNum(fcf) || !fcf) return null;
+  if (!isNum(price) || price <= 0 || !isNum(fcf) || fcf <= 0) return null;
+  const fv = (g: number) => dcf(fcf, g, years1, g2, wacc, terminalG, netDebt, shares, options)?.fairValue ?? null;
   let lo = -0.6;
   let hi = 1.0;
-  const fv = (g: number): number | null => {
-    const r = dcf(fcf, g, years1, g2, wacc, terminalG, netDebt, shares);
-    return r ? r.fairValue : null;
-  };
-  const fLo = fv(lo);
-  const fHi = fv(hi);
-  if (fLo === null || fHi === null || !(fLo <= price && price <= fHi)) return null;
-  for (let i = 0; i < 60; i++) {
+  const low = fv(lo);
+  const high = fv(hi);
+  if (low === null || high === null || price < low || price > high) return null;
+  for (let i = 0; i < 80; i++) {
     const mid = (lo + hi) / 2;
     const v = fv(mid);
     if (v === null) return null;
@@ -83,6 +98,63 @@ export function impliedGrowth(
     else hi = mid;
   }
   return (lo + hi) / 2;
+}
+
+/** Cash flow to the whole firm, which is what WACC discounts and net debt is
+ *  subtracted from. Reported free cash flow is after interest, so the after-tax
+ *  interest is added back; stock pay is a real cost the cash flow omits. */
+export function toFcff(fcf: number, interest: Num, taxRate: number, sbc: Num): number {
+  return fcf + (isNum(interest) ? Math.abs(interest) * (1 - taxRate) : 0) - (isNum(sbc) ? Math.abs(sbc) : 0);
+}
+
+export interface DcfInputs {
+  fcf: number;
+  g1: number;
+  years1: number;
+  wacc: number;
+  terminalG: number;
+  netDebt: number;
+  shares: number;
+}
+
+/** Mid-year, linear-fade fair value per share: the basis every panel shares. */
+export function fairValueOf(x: DcfInputs): number | null {
+  return dcf(x.fcf, x.g1, x.years1, "fade", x.wacc, x.terminalG, x.netDebt, x.shares, { midYear: true })
+    ?.fairValue ?? null;
+}
+
+export interface TornadoRow {
+  label: string;
+  lowInput: string;
+  highInput: string;
+  low: number;
+  high: number;
+}
+
+/** One input moved at a time through the full model, largest swing first. */
+export function tornado(base: DcfInputs): TornadoRow[] {
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+  const moves: [string, Partial<DcfInputs>, Partial<DcfInputs>, string, string][] = [
+    ["Discount rate ±1pt", { wacc: base.wacc - 0.01 }, { wacc: base.wacc + 0.01 }, pct(base.wacc - 0.01), pct(base.wacc + 0.01)],
+    ["Stage 1 growth ±3pt", { g1: base.g1 - 0.03 }, { g1: base.g1 + 0.03 }, pct(base.g1 - 0.03), pct(base.g1 + 0.03)],
+    ["Terminal growth ±0.5pt", { terminalG: base.terminalG - 0.005 }, { terminalG: base.terminalG + 0.005 }, pct(base.terminalG - 0.005), pct(base.terminalG + 0.005)],
+    ["Starting cash flow ±10%", { fcf: base.fcf * 0.9 }, { fcf: base.fcf * 1.1 }, "-10%", "+10%"],
+    ["Stage 1 length ±2y", { years1: base.years1 - 2 }, { years1: base.years1 + 2 }, `${base.years1 - 2}y`, `${base.years1 + 2}y`],
+  ];
+  const rows: TornadoRow[] = [];
+  for (const [label, down, up, lowInput, highInput] of moves) {
+    const low = fairValueOf({ ...base, ...down });
+    const high = fairValueOf({ ...base, ...up });
+    if (isNum(low) && isNum(high)) rows.push({ label, lowInput, highInput, low, high });
+  }
+  return rows.sort((a, b) => Math.abs(b.high - b.low) - Math.abs(a.high - a.low));
+}
+
+/** Price-to-book a lender earns: (ROE - g) / (cost of equity - g). The method
+ *  for balance-sheet businesses, where a cash flow DCF has nothing to work on. */
+export function justifiedPb(roe: Num, costEquity: Num, g: number): number | null {
+  if (!isNum(roe) || !isNum(costEquity) || costEquity <= g || roe <= g) return null;
+  return (roe - g) / (costEquity - g);
 }
 
 /** Graham's defensive-investor ceiling: √(22.5 × EPS × book value). */
@@ -126,10 +198,37 @@ export function capmWacc(
   };
 }
 
+export const BETA_BOUNDS = { low: 0.6, high: 2.5 };
+
+/** The beta a discount rate is built on. A short price window can report a
+ *  negative or near-zero beta, which puts the cost of equity below government
+ *  bonds and makes almost any price look cheap, so it is held within bounds. */
+export function valuationBeta(reported: Num): number {
+  return isNum(reported) ? Math.min(Math.max(reported, BETA_BOUNDS.low), BETA_BOUNDS.high) : 1.0;
+}
+
+/** Default stage-1 growth: the median of the growth figures on hand, held to
+ *  0-15% and to no more than 5 points above the multi-year revenue record, so
+ *  one strong quarter cannot set five years of forecast. */
+export function defaultGrowth(revenueGrowth: Num, earningsGrowth: Num, revenueCagr: Num): number {
+  const candidates = [revenueGrowth, earningsGrowth, revenueCagr]
+    .filter((x): x is number => isNum(x) && x > -0.5 && x < 1.5)
+    .sort((a, b) => a - b);
+  const mid = Math.floor(candidates.length / 2);
+  const median = !candidates.length
+    ? 0.05
+    : candidates.length % 2
+      ? candidates[mid]
+      : (candidates[mid - 1] + candidates[mid]) / 2;
+  const ceiling = isNum(revenueCagr) ? Math.min(0.15, Math.max(revenueCagr, 0) + 0.05) : 0.15;
+  return Math.min(Math.max(median, 0), ceiling);
+}
+
 /** Effective tax rate from the latest income statement, clamped to a 0–40%
  *  band so a one-off credit cannot distort a whole valuation. */
 export function effectiveTaxRate(pretax: Num, taxProvision: Num, fallback = 0.21): number {
-  if (isNum(pretax) && pretax !== 0 && isNum(taxProvision)) {
+  // A loss makes the ratio meaningless (a credit over a loss reads as tax paid).
+  if (isNum(pretax) && pretax > 0 && isNum(taxProvision)) {
     return clamp(taxProvision / pretax, 0, 0.4);
   }
   return fallback;

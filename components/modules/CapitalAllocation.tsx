@@ -8,9 +8,10 @@ import { useMemo } from "react";
 import { Section, KpiGrid, Note, EmptyState } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import { bars, waterfall, CATEGORY_AXIS, csvFrom } from "@/components/modules/shared";
-import { capmWacc, effectiveTaxRate, impliedCostOfDebt } from "@/lib/analytics/valuation";
+import { capmWacc, effectiveTaxRate, impliedCostOfDebt, valuationBeta } from "@/lib/analytics/valuation";
 import { col, isEmpty, last, sum, toDisplay, yearLabels } from "@/lib/data/frame";
 import { asPct, clamp, isNum, money, pct, pickNum, safeDiv, toneFor } from "@/lib/format";
+import { isLender } from "@/lib/analytics/scorecard";
 import type { ModuleProps } from "@/components/modules/types";
 
 /** Total debt plus equity less cash: the capital the operating business
@@ -59,7 +60,7 @@ export default function CapitalAllocation({ co, fx, sym, theme, explainOpen }: M
     roicRows.push({ period, nopat, capital: ic, roic: (nopat / ic) * 100 });
   });
 
-  const beta = pickNum(co.info, "beta") ?? 1.0;
+  const beta = valuationBeta(pickNum(co.info, "beta"));
   const costDebt = impliedCostOfDebt(last(incD, "Interest Expense"), last(bsD, "Total Debt"));
   const { wacc, costEquity } = capmWacc(
     beta, co.riskFreeRate, 0.05, costDebt, taxRate,
@@ -107,6 +108,10 @@ export default function CapitalAllocation({ co, fx, sym, theme, explainOpen }: M
         title="Return on invested capital"
         sub="Growth is only worth having if the capital funding it earns more than that capital costs. This section measures the spread, and then follows where the cash actually went."
       />
+
+      {isLender(co) ? (
+        <Note record={false} tone="warn" text="Return on invested capital treats debt as funding. For a bank or insurer it is the raw material, so read the spread here as indicative only and use return on equity." />
+      ) : null}
 
       <KpiGrid
         id="roic"

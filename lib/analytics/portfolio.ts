@@ -47,19 +47,27 @@ export function xirr(cashflows: { date: string | number | Date; amount: number }
  *  the assets performed from when cash happened to be added, which is what
  *  makes it comparable with an index. */
 export function twrr(values: number[], flows: number[]): number | null {
-  if (!values.length) return null;
-  const daily: number[] = [];
-  for (let i = 1; i < values.length; i++) {
+  const index = twrrIndex(values, flows);
+  const moved = values.some((v, i) => i > 0 && isNum(v) && values[i - 1] !== 0);
+  return moved ? index[index.length - 1] / 100 - 1 : null;
+}
+
+/** The same chain day by day, starting at 100: the line to draw beside an index,
+ *  because money added along the way does not move it. */
+export function twrrIndex(values: number[], flows: number[]): number[] {
+  const out: number[] = [];
+  let level = 100;
+  for (let i = 0; i < values.length; i++) {
     const prev = values[i - 1];
-    if (!isNum(prev) || prev === 0 || !isNum(values[i])) continue;
-    const r = (values[i] - (flows[i] ?? 0)) / prev - 1;
-    if (!Number.isFinite(r)) continue;
-    // A long-only portfolio cannot lose more than everything in a single day;
-    // anything beyond that is a data artefact, not a return.
-    if (r > -1 && r < 5) daily.push(r);
+    if (i > 0 && isNum(prev) && prev !== 0 && isNum(values[i])) {
+      const r = (values[i] - (flows[i] ?? 0)) / prev - 1;
+      // A long-only portfolio cannot lose more than everything in a single day;
+      // anything beyond that is a data artefact, not a return.
+      if (Number.isFinite(r) && r > -1 && r < 5) level *= 1 + r;
+    }
+    out.push(level);
   }
-  if (!daily.length) return null;
-  return daily.reduce((acc, r) => acc * (1 + r), 1) - 1;
+  return out;
 }
 
 export interface PositionSimulation {

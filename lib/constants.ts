@@ -291,7 +291,6 @@ export const PER_SHARE_ITEMS = new Set(["Basic EPS", "Diluted EPS"]);
 export const NON_CURRENCY_ITEMS = new Set([
   "Basic Average Shares", "Diluted Average Shares", "Share Issued",
   "Ordinary Shares Number", "Treasury Shares Number", "Tax Rate For Calcs",
-  "Basic EPS", "Diluted EPS",
 ]);
 
 export const BENCHMARKS = [

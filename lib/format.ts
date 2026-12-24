@@ -118,8 +118,7 @@ export function clamp(v: number, lo: number, hi: number): number {
 
 /** `debtToEquity` comes back as a percentage (e.g. 154.0 = 1.54x). */
 export function deAsRatio(v: Num): number | null {
-  if (!isNum(v)) return null;
-  return Math.abs(v) > 5 ? v / 100 : v;
+  return isNum(v) ? v / 100 : null;
 }
 
 /** Dividend yield as a fraction.

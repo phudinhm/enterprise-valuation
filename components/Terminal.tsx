@@ -231,7 +231,12 @@ function CompanyHeader({
               <span className="hdr-chip">{company.sector}</span>
               <span className="hdr-chip">{company.industry}</span>
               <span className="hdr-chip">{company.exchange}</span>
-              Reported in {nativeCurrency} · shown in {targetCurrency}
+              {company.reportingCurrency !== nativeCurrency
+                ? `Quoted in ${nativeCurrency}, filings in ${company.reportingCurrency}${
+                    company.reportingRate === null ? " (no rate)" : ` converted at ${company.reportingRate.toPrecision(4)}`
+                  } · `
+                : `Reported in ${nativeCurrency} · `}
+              shown in {targetCurrency}
               {nativeCurrency === targetCurrency ? "" : ` at ${fx.toFixed(4)}`}
             </div>
           </div>

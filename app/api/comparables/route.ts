@@ -5,9 +5,9 @@ export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
-  const tickers = cleanSymbolList(params.get("tickers"), 15);
+  const tickers = cleanSymbolList(params.get("tickers"), 40);
   if (!tickers.length) return fail("At least one ticker is required.");
   const currency = (params.get("currency") || "USD").slice(0, 6);
   const rows = await loadComparables(tickers, currency);
-  return json({ rows }, 300);
+  return json({ rows }, rows.length ? 300 : 0);
 }

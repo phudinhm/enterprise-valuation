@@ -9,7 +9,12 @@ export type Info = Record<string, unknown>;
 export interface Company {
   ticker: string;
   name: string;
+  /** Quote currency. Every money figure on this object is in it. */
   currency: string;
+  /** What the filings are stated in, before conversion. */
+  reportingCurrency: string;
+  /** Multiplier applied to the filings; null when no rate could be found. */
+  reportingRate: number | null;
   sector: string;
   industry: string;
   exchange: string;
@@ -84,6 +89,9 @@ export interface PeerRow {
   revenueGrowth: number | null;
   netDebtEbitda: number | null;
   marketCap: number | null;
+  /** Quote currency, and the multiplier that took it to the display currency. */
+  currency: string;
+  fx: number | null;
 }
 
 export interface LeaderRow {

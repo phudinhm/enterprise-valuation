@@ -11,11 +11,12 @@
 import { isNum, safeDiv, pickNum } from "@/lib/format";
 import { Notes, settle } from "@/lib/data/http";
 import {
-  fetchChart, fetchInfo, fetchStatements, metaToFastInfo, fetchRiskFreeRate, estimateBeta,
+  fetchChart, fetchInfo, fetchStatements, metaToFastInfo, fetchRiskFreeRate, estimateBeta, fetchFxRate,
 } from "@/lib/data/yahoo";
 import { stooqWindow } from "@/lib/data/stooq";
 import { fetchSecStatements } from "@/lib/data/sec";
 import { EMPTY_STATEMENTS, isEmpty, last, prior, median, dropna, col } from "@/lib/data/frame";
+import { alignInfo, alignStatements, majorUnit, needsAlignment } from "@/lib/data/currency";
 import type { Statements } from "@/lib/data/frame";
 import type { Company, Info, PriceBar } from "@/lib/data/types";
 import { DATA_SOURCE } from "@/lib/constants";
@@ -229,7 +230,7 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
 
   // Everything the page needs, fetched concurrently: the sequential version was
   // four round trips deep before the first pixel.
-  const [rawInfo, chart, annual, quarterly, dividendChart, riskFree] = await Promise.all([
+  const [rawInfo, chart, rawAnnual, rawQuarterly, dividendChart, riskFree] = await Promise.all([
     settle(fetchInfo(symbol), {} as Info, notes, "quote endpoint"),
     settle(
       fetchChart(symbol, "5d", "1d"),
@@ -240,8 +241,10 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     loadStatements(symbol, false, notes),
     loadStatements(symbol, true, notes),
     settle(
-      fetchChart(symbol, "5y", "1d", 3600),
-      { bars: [] as PriceBar[], meta: {} as Record<string, unknown> },
+      // Monthly bars: only the dividend events are read, so daily bars would be
+      // twenty times the payload for nothing.
+      fetchChart(symbol, "5y", "1mo", 3600),
+      { bars: [] as PriceBar[], meta: {} as Record<string, unknown>, dividends: [] },
       notes,
       "dividend history",
     ),
@@ -250,7 +253,11 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
 
   const fast = metaToFastInfo(chart.meta);
   const derived = new Set<string>();
-  const merged: Info = { ...rawInfo };
+  let merged: Info = { ...rawInfo };
+  const closes = chart.bars.map((b) => b.close).filter(isNum) as number[];
+  // The quote metadata omits the previous close on a multi-day range; its
+  // `chartPreviousClose` is the close before the range started, not yesterday.
+  if (!isNum(fast.previous_close) && closes.length >= 2) fast.previous_close = closes[closes.length - 2];
 
   for (const [key, fastKey] of FAST_INFO_MAP) {
     if (!isNum(merged[key]) && isNum(fast[fastKey])) {
@@ -265,18 +272,35 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
 
   // Price without touching the rebuilt snapshot, so the rebuild below can use
   // it without recursing into the thing it is building.
-  let price = pickNum(merged, "currentPrice", "regularMarketPrice", "previousClose");
-  if (!isNum(price)) {
-    const closes = chart.bars.map((b) => b.close).filter(isNum) as number[];
-    price = closes.length ? closes[closes.length - 1] : null;
-  }
+  let price = pickNum(merged, "currentPrice", "regularMarketPrice");
+  if (!isNum(price)) price = closes.length ? closes[closes.length - 1] : pickNum(merged, "previousClose");
   if (!isNum(price)) {
     const backup = await settle(stooqWindow(symbol, "1mo"), [] as PriceBar[], notes, "Stooq price");
-    const closes = backup.map((b) => b.close).filter(isNum) as number[];
-    if (closes.length) {
-      price = closes[closes.length - 1];
+    const stooqCloses = backup.map((b) => b.close).filter(isNum) as number[];
+    if (stooqCloses.length) {
+      price = stooqCloses[stooqCloses.length - 1];
       notes.source("price", "Stooq");
     }
+  }
+
+  // One currency for everything from here on: the one the shares trade in.
+  const quoteCurrency = (merged.currency as string) || "USD";
+  const reporting =
+    rawAnnual.currency ?? (merged.financialCurrency as string | undefined) ?? majorUnit(quoteCurrency);
+  const reportingRate = needsAlignment(quoteCurrency, reporting)
+    ? await fetchFxRate(reporting, quoteCurrency)
+    : 1;
+  const annual = alignStatements(rawAnnual, reportingRate);
+  const quarterly = alignStatements(rawQuarterly, reportingRate);
+  merged = alignInfo(merged, {
+    quote: quoteCurrency,
+    reporting,
+    rate: reportingRate,
+    price,
+    equity: last(quarterly.bs, "Stockholders Equity") ?? last(annual.bs, "Stockholders Equity"),
+  });
+  if (reportingRate === null) {
+    notes.error("currency", `No ${reporting} to ${quoteCurrency} rate, so statement figures are withheld`);
   }
 
   const quoteFields = QUOTE_METRICS.filter((k) => isNum(merged[k])).length;
@@ -318,7 +342,9 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
   const company: Company = {
     ticker: symbol,
     name: (merged.longName as string) || (merged.shortName as string) || symbol,
-    currency: (merged.currency as string) || "USD",
+    currency: quoteCurrency,
+    reportingCurrency: reporting,
+    reportingRate,
     sector: (merged.sector as string) || "—",
     industry: (merged.industry as string) || "—",
     exchange: (merged.exchange as string) || "—",
@@ -335,9 +361,7 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     netDebt,
     baseFcf,
     normalisedFcf: normalisedFreeCashFlow(annual.cf, baseFcf),
-    dividendHistory: dividendChart.bars
-      .filter((b) => isNum(b.dividend) && (b.dividend as number) > 0)
-      .map((b) => ({ date: b.date, amount: b.dividend as number })),
+    dividendHistory: (dividendChart.dividends ?? []).filter((d) => d.amount > 0),
     sources: notes.sources,
     errors: notes.list(),
     riskFreeRate: riskFree,
