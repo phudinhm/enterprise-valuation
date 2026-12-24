@@ -55,6 +55,8 @@ export function useApi<T>(url: string | null): ApiState<T> {
 
   useEffect(() => {
     if (!url) {
+      // Invalidate whatever is still in flight, or it would land after this.
+      latest.current += 1;
       setData(null);
       setLoading(false);
       setError(null);

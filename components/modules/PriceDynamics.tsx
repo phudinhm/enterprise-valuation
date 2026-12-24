@@ -36,8 +36,9 @@ export default function PriceDynamics({ co, fx, sym, theme, period, periodLabel,
     const kept = (data?.bars ?? []).filter((b) => isNum(b.close));
     return { bars: kept, dates: kept.map((b) => b.date), prices: kept.map((b) => (b.close as number) * fx) };
   }, [data, fx]);
-  const shares = co.shares ?? 1;
-  const marketCaps = prices.map((p) => p * shares);
+  // The price quoted on the day, not the dividend-adjusted one the chart draws:
+  // adjusting for dividends would understate every past market capitalisation.
+  const marketCaps = bars.map((b) => (co.shares ? (b.rawClose ?? (b.close as number)) * fx * co.shares : null));
 
   // The strongest and sharpest 20-day runs inside this window.
   const { bestIdx, worstIdx, bestVal, worstVal } = useMemo(() => {

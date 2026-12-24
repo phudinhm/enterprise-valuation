@@ -8,6 +8,6 @@ export async function GET(request: Request) {
   if (!ticker) return fail("A ticker symbol is required.");
   const { company, reason } = await loadCompany(ticker);
   if (!company) return fail(reason ?? "No usable data for that symbol.", 404);
-  const complete = company.annual.inc.periods.length > 0 && company.reportingRate !== null;
+  const complete = company.annual.inc.periods.length > 0 && company.statementFx !== null;
   return json(company, complete ? 300 : 0);
 }

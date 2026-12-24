@@ -86,6 +86,15 @@ export function styledLayout(
   return base;
 }
 
+/** A label outside the tallest bar sits past the plot area, where Plotly would
+ *  cut it in half. */
+function unclipped(data: PlotData): PlotData {
+  return data.map((trace) => {
+    const t = trace as { textposition?: unknown };
+    return t.textposition === "outside" ? { ...trace, cliponaxis: false } : trace;
+  }) as PlotData;
+}
+
 export default function Plot({
   data, layout = {}, height = 340, theme, legend = "top", onPointClick, ariaLabel,
 }: PlotProps) {
@@ -111,7 +120,7 @@ export default function Plot({
         if (disposed || !element) return;
         drawn.current = element;
         const styled = styledLayout(layout, theme, height, legend);
-        Plotly.react(element, data as never, styled as never, {
+        Plotly.react(element, unclipped(data) as never, styled as never, {
           displayModeBar: false,
           responsive: true,
           scrollZoom: false,

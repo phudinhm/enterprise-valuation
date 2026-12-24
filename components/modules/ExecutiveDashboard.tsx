@@ -36,7 +36,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
   const bandColour = (total ?? 0) >= 65 ? theme.success : (total ?? 0) >= 40 ? theme.warning : theme.danger;
 
   const pe = pickNum(info, "trailingPE");
-  const fcfYield = safeDiv(co.baseFcf, co.marketCap);
+  const fcfYield = isLender(co) ? null : safeDiv(co.baseFcf, co.marketCap);
   const de = deAsRatio(pickNum(info, "debtToEquity"));
   const ev = pickNum(info, "enterpriseValue");
   const divFacts = dividendFacts(info, co.price);

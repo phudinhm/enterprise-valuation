@@ -11,11 +11,15 @@ voice, no Python runtime.
 ```bash
 npm install
 npm run dev        # http://localhost:3000
-npm run verify     # 110 checks over the analytics engines
+npm run verify     # 178 checks over the analytics engines
 ```
 
-Deploying: import the repository on Vercel and accept the defaults. There is
-nothing to configure — no API keys, no environment variables, no database.
+Deploying: import the repository on Vercel and accept the defaults. No API keys
+and no database are needed. One environment variable is optional:
+
+| Variable | What it does |
+|---|---|
+| `SEC_CONTACT` | A contact address sent to SEC EDGAR, which its access policy asks automated clients to provide. Without it the filing backup covers the US tickers listed in `lib/data/cik.ts`; with it, every US filer. |
 
 ## Modules
 
@@ -58,13 +62,18 @@ company universe is bundled with the app:
   * **Stooq** — daily price history for most developed markets, used whenever
     the primary price endpoint returns nothing.
   * **SEC EDGAR XBRL company facts** — the filings themselves, from the
-    regulator, used whenever the primary source returns no financial statements
-    for a US filer. Income statement, balance sheet and cash flow are rebuilt
-    from the reported XBRL concepts into the same shape the rest of the app
-    expects.
+    regulator, used line by line wherever the primary source leaves a US
+    filer's statements blank, and for the fifth year it does not carry. A figure
+    the primary source reports is never overwritten, and a line both report is
+    only extended when the two agree where they overlap.
 
   Whichever source answered is named in the provenance panel at the foot of
   every view.
+* **Statements repair themselves.** Lines still blank after that are computed
+  from reported ones where an identity allows it (revenue is cost of revenue
+  plus gross profit), and the page names every line filled or computed.
+* **How many years.** Five for US companies the filing backup covers. Four
+  elsewhere, which is what the primary source publishes; the page says so.
 * **Company logos** come from the DuckDuckGo icon service, with Google's favicon
   service behind it. The server asks for them by the company's web domain, so a
   reader's browser never calls either; without a usable logo the header shows
@@ -104,12 +113,14 @@ scripts/        the verification suite
 
 ## Verification
 
-`npm run verify` runs 141 checks over the analytics engines: the DCF against a
+`npm run verify` runs 178 checks over the analytics engines: the DCF against a
 hand-computed annuity plus Gordon terminal, the reverse DCF against a growth
 rate it must recover, CAPM against its own definition, Altman Z and Piotroski F
 against worked examples, XIRR against a one-year round trip, TWRR against
 returns measured net of flows, the seeded Monte Carlo for reproducibility, and
-the indicator library against series with known answers.
+the indicator library against series with known answers. The data layer is
+covered too: gap filling, split adjustment, quarters taken out of cumulative
+filings, currency conversion and trailing twelve month totals.
 
 The expected figures are derived from each model's definition, not captured from
 a previous run, so a change in behaviour fails rather than silently rebaselining.

@@ -98,3 +98,10 @@ export function themeVars(t: ThemeTokens): Record<string, string> {
 export function plotSequence(t: ThemeTokens): string[] {
   return [t.accentSoft, t.success, t.warning, t.info, t.danger, t.faint];
 }
+
+/** Low is bad, high is good. Spelled out because Plotly.js has no built-in
+ *  red-to-green scale: naming one it does not know silently draws the default,
+ *  where the best value came out the deepest red. */
+export function badToGood(theme: ThemeTokens): [number, string][] {
+  return [[0, theme.danger], [0.5, theme.surfaceSunk], [1, theme.success]];
+}

@@ -11,7 +11,7 @@ import { Section, KpiGrid, Note, EmptyState, Loading, Checklist, Field, Slider, 
 import Figure from "@/components/ui/Figure";
 import DataTable from "@/components/ui/DataTable";
 import { bars, line, csvFrom } from "@/components/modules/shared";
-import { effectivePositions, twrr, twrrIndex, xirr } from "@/lib/analytics/portfolio";
+import { effectivePositions, twrIndex, twrr, xirr } from "@/lib/analytics/portfolio";
 import { useApi } from "@/lib/useApi";
 import { BENCHMARKS, PORTFOLIO_CATEGORIES } from "@/lib/constants";
 import { asPct, isNum, money, pct, price as fmtPrice, ratio, NA } from "@/lib/format";
@@ -29,8 +29,8 @@ interface Holding {
 
 interface PricedHolding extends Holding {
   price: number | null;
-  /** Security currency to display currency, at today's rate. */
-  fx: number;
+  /** What was paid, in the display currency. */
+  costValue: number;
   value: number;
   weight: number;
   gain: number | null;
@@ -95,21 +95,26 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
     tickers.length ? `/api/closes?tickers=${[...tickers, ...(benchmark ? [benchmark] : [])].join(",")}&range=5y` : null,
   );
 
-  // Price in the display currency, and the multiplier that got it there. Closing
-  // prices and typed cost bases are in each security's own currency.
   const priceByTicker = useMemo(() => {
-    const map = new Map<string, { price: number; fx: number }>();
-    for (const row of quotes?.rows ?? []) {
-      if (isNum(row.price) && isNum(row.fx)) map.set(row.ticker, { price: row.price, fx: row.fx });
-    }
+    const map = new Map<string, number>();
+    for (const row of quotes?.rows ?? []) if (isNum(row.price)) map.set(row.ticker, row.price);
     return map;
   }, [quotes]);
 
+  // Cost is typed in the security's own currency, and closing prices arrive in
+  // it, so both need the same rate the live price was converted at.
+  const fxByTicker = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const row of quotes?.rows ?? []) if (isNum(row.fx)) map.set(row.ticker, row.fx);
+    return map;
+  }, [quotes]);
+  const currencyByTicker = new Map((quotes?.rows ?? []).map((r) => [r.ticker, r.currency]));
+
   const priced: PricedHolding[] = useMemo(() => {
     const withPrice = valid.map((h) => {
-      const quote = priceByTicker.get(h.ticker.toUpperCase());
-      const price = quote?.price ?? null;
-      return { ...h, price, fx: quote?.fx ?? 1, value: isNum(price) ? price * h.shares : 0 };
+      const price = priceByTicker.get(h.ticker.toUpperCase()) ?? null;
+      const fx = fxByTicker.get(h.ticker.toUpperCase()) ?? 1;
+      return { ...h, price, costValue: h.cost * h.shares * fx, value: isNum(price) ? price * h.shares : 0 };
     });
     const total = withPrice.reduce((a, h) => a + h.value, 0);
     return withPrice
@@ -117,15 +122,15 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
       .map((h) => ({
         ...h,
         weight: total ? (h.value / total) * 100 : 0,
-        gain: h.cost > 0 ? (h.value / (h.cost * h.shares * h.fx) - 1) * 100 : null,
+        gain: h.costValue > 0 ? (h.value / h.costValue - 1) * 100 : null,
       }));
-  }, [valid, priceByTicker]);
+  }, [valid, priceByTicker, fxByTicker]);
 
   const totalValue = priced.reduce((a, h) => a + h.value, 0);
-  // Gain only over holdings with a cost basis, so a blank cost is not read as free.
-  const costed = priced.filter((h) => h.cost > 0);
-  const totalCost = costed.reduce((a, h) => a + h.cost * h.shares * h.fx, 0);
-  const costedValue = costed.reduce((a, h) => a + h.value, 0);
+  // Holdings with no cost entered are left out of both sides of the gain.
+  const withCost = priced.filter((h) => h.costValue > 0);
+  const totalCost = withCost.reduce((a, h) => a + h.costValue, 0);
+  const gainTotal = withCost.reduce((a, h) => a + h.value, 0) - totalCost;
 
   // The portfolio's daily value, rebuilt from closing prices. Two flow series
   // are needed: time-weighted return uses the *market value* the position added
@@ -144,9 +149,9 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
 
     for (const h of priced) {
       const series = closesData.series[h.ticker.toUpperCase()];
-      if (!series) continue;
-      // Today's rate across the whole history: currency moves are not in the return.
-      const window = series.slice(offset).map((v) => (isNum(v) ? v * h.fx : null));
+      const fx = fxByTicker.get(h.ticker.toUpperCase());
+      if (!series || !isNum(fx)) continue;
+      const window = series.slice(offset);
       let buyIndex = dates.findIndex((d) => d >= h.purchased);
       if (buyIndex < 0) buyIndex = dates.length - 1;
       const entry = window[buyIndex];
@@ -154,15 +159,15 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
 
       for (let i = buyIndex; i < dates.length; i++) {
         const px = window[i];
-        if (isNum(px)) value[i] += h.shares * px;
+        if (isNum(px)) value[i] += h.shares * px * fx;
       }
-      flowsMarket[buyIndex] += h.shares * entry;
-      flowsCash[buyIndex] += h.shares * (h.cost > 0 ? h.cost * h.fx : entry);
+      flowsMarket[buyIndex] += h.shares * entry * fx;
+      flowsCash[buyIndex] += h.shares * (h.cost > 0 ? h.cost : entry) * fx;
     }
 
     const benchSeries = benchmark ? closesData.series[benchmark]?.slice(offset) ?? null : null;
     return { dates, value, flowsMarket, flowsCash, benchSeries };
-  }, [closesData, priced, earliest, benchmark]);
+  }, [closesData, priced, earliest, benchmark, fxByTicker]);
 
   const tw = history ? twrr(history.value, history.flowsMarket) : null;
   const twAnnual = useMemo(() => {
@@ -182,8 +187,6 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
     flows.push({ date: history.dates[history.dates.length - 1], amount: history.value[history.value.length - 1] });
     return xirr(flows);
   }, [history]);
-
-  const twIndex = useMemo(() => (history ? twrrIndex(history.value, history.flowsMarket) : []), [history]);
 
   const benchReturn = useMemo(() => {
     if (!history?.benchSeries) return null;
@@ -278,7 +281,7 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
                     value={h.cost}
                     onChange={(e) => updateHolding(h.id, { cost: Number(e.target.value) })}
                     aria-label="Cost per share"
-                    title="In the security's own currency. Leave at zero to use the closing price on the purchase date."
+                    title="In the security's own currency (pounds, not pence, for London). Leave at zero to use the closing price on the purchase date."
                   />
                 </td>
                 <td>
@@ -363,9 +366,9 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
               },
               {
                 label: "Unrealised gain",
-                value: totalCost > 0 ? money(costedValue - totalCost, sym) : NA,
-                sub: totalCost > 0 ? pct((costedValue / totalCost - 1) * 100, 1, true) : "Enter a cost basis to see this",
-                tone: costedValue >= totalCost ? "good" : "bad",
+                value: totalCost > 0 ? money(gainTotal, sym) : NA,
+                sub: totalCost > 0 ? pct((gainTotal / totalCost) * 100, 1, true) : "Enter a cost basis to see this",
+                tone: totalCost > 0 ? (gainTotal >= 0 ? "good" : "bad") : "flat",
               },
               {
                 label: "Effective positions",
@@ -379,10 +382,11 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
 
           <DataTable
             title="Current holdings"
-            what={`Live prices converted to ${targetCurrency}. Gain is against the cost basis entered above, both at today's exchange rate, so currency moves are not part of it.`}
+            what={`Live prices converted to ${targetCurrency}. Gain is against the cost basis entered above, both at today's exchange rate, so it shows what the shares did and leaves currency moves out.`}
             columns={[
               { key: "ticker", header: "Ticker", render: (h: PricedHolding) => h.ticker, align: "left" },
               { key: "category", header: "Category", render: (h: PricedHolding) => h.category, align: "left" },
+              { key: "cost", header: "Cost per share", render: (h: PricedHolding) => (h.cost > 0 ? `${h.cost.toLocaleString("en-US")} ${currencyByTicker.get(h.ticker.toUpperCase()) ?? ""}` : NA) },
               { key: "shares", header: "Shares", render: (h: PricedHolding) => h.shares.toLocaleString("en-US", { maximumFractionDigits: 4 }) },
               { key: "price", header: "Price", render: (h: PricedHolding) => fmtPrice(h.price, sym) },
               { key: "value", header: "Value", render: (h: PricedHolding) => money(h.value, sym) },
@@ -569,11 +573,17 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
                 theme={theme}
                 height={380}
                 explainOpen={explainOpen}
-                what="The portfolio's time-weighted performance and the benchmark, both starting at 100 on the earliest purchase date."
-                how="Money added along the way is stripped out, so the two lines are directly comparable. Look at the **shape**: where they diverge, and whether the gap came from one episode or accumulated steadily."
+                what="The portfolio's time-weighted performance from 100 at the earliest purchase date, beside the benchmark over exactly the same window."
+                how="Money added along the way is removed, so the portfolio line ends at the time-weighted return above and buying more never looks like a gain. Read it for the **shape**: where the two diverge, and whether the gap came from one episode or accumulated steadily."
                 why="Beating a benchmark over a window that starts at a date you chose is weak evidence. The value is in seeing when the portfolio behaved differently from the market, and asking why."
                 data={[
-                  line(history.dates, twIndex, "Portfolio", theme.accent, { width: 2.6 }),
+                  line(
+                    history.dates,
+                    twrIndex(history.value, history.flowsMarket),
+                    "Portfolio",
+                    theme.accent,
+                    { width: 2.6 },
+                  ),
                   ...(history.benchSeries
                     ? [line(history.dates, rebase(history.benchSeries), benchmark, theme.warning, { width: 2, dash: "dash" })]
                     : []),
@@ -582,7 +592,7 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
                 csv={csvFrom(
                   history.dates,
                   {
-                    Portfolio: twIndex,
+                    Portfolio: twrIndex(history.value, history.flowsMarket),
                     ...(history.benchSeries ? { [benchmark]: rebase(history.benchSeries) } : {}),
                   },
                   "Date",

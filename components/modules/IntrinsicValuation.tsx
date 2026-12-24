@@ -9,7 +9,7 @@ import Figure from "@/components/ui/Figure";
 import DataTable from "@/components/ui/DataTable";
 import { alpha, waterfall } from "@/components/modules/shared";
 import {
-  BETA_BOUNDS, capmWacc, dcf, defaultGrowth, valuationBeta, effectiveTaxRate, fairValueOf, grahamNumber, impliedCostOfDebt, impliedGrowth,
+  BETA_BOUNDS, capmWacc, dcf, defaultGrowth, valuationBeta, effectiveTaxRate, fairValueOf, grahamNumber, costOfDebt, impliedGrowth,
   justifiedPb, lynchValue, toFcff, tornado, type DcfInputs,
 } from "@/lib/analytics/valuation";
 import { isLender } from "@/lib/analytics/scorecard";
@@ -50,10 +50,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
   const taxRate = effectiveTaxRate(last(incA, "Pretax Income"), last(incA, "Tax Provision"));
   const reportedBeta = pickNum(info, "beta");
   const beta = valuationBeta(reportedBeta);
-  const costDebt = impliedCostOfDebt(
-    last(incA, "Interest Expense"),
-    pickNum(info, "totalDebt") ?? last(bsA, "Total Debt"),
-  );
+  const costDebt = costOfDebt(incA, bsA);
 
   const [erpPct, setErpPct] = useState(5.0);
   const erp = erpPct / 100;
@@ -63,7 +60,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
   const [premiumOverride, setPremiumPct] = useState<number | null>(null);
   const premiumPct = premiumOverride ?? tablePremium ?? 0;
   const baseRate = co.riskFreeRate + premiumPct / 100;
-  const foreign = majorUnit(co.currency) !== "USD";
+  const foreign = majorUnit(co.currency).currency !== "USD";
 
   const autoWacc = useMemo(() => {
     const { wacc } = capmWacc(beta, baseRate, erp, costDebt, taxRate, co.marketCap, pickNum(info, "totalDebt") ?? 0);
@@ -164,7 +161,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
         sub="What the business is worth on its own cash generation, independent of what the market happens to pay for it today."
       />
 
-      <div className="row wide-right">
+      <div className="row rail">
         <div>
           <Eyebrow>Assumptions</Eyebrow>
           <Slider
@@ -269,7 +266,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
               </p>
               <p>
                 <b>Discount rate {(autoWacc * 100).toFixed(1)}%</b> — CAPM: risk-free{" "}
-                {(co.riskFreeRate * 100).toFixed(2)}% (live 10-year Treasury{premiumPct ? `, plus a ${premiumPct.toFixed(2)}% premium` : ""}) + beta {beta.toFixed(2)}{isNum(reportedBeta) && reportedBeta !== beta ? ` (reported ${reportedBeta.toFixed(2)}, held within ${BETA_BOUNDS.low} to ${BETA_BOUNDS.high})` : ""} ×
+                {(co.riskFreeRate * 100).toFixed(2)}% ({co.riskFreeLive ? "live 10-year Treasury" : "a fixed default, because the live 10-year Treasury yield was unavailable"}{premiumPct ? `, plus a ${premiumPct.toFixed(2)}% premium` : ""}) + beta {beta.toFixed(2)}{isNum(reportedBeta) && reportedBeta !== beta ? ` (reported ${reportedBeta.toFixed(2)}, held within ${BETA_BOUNDS.low} to ${BETA_BOUNDS.high})` : ""} ×
                 equity risk premium {(erp * 100).toFixed(1)}% gives a cost of equity of{" "}
                 {(costEquity * 100).toFixed(1)}%. Blended with an after-tax cost of debt of{" "}
                 {(costDebt * (1 - taxRate) * 100).toFixed(1)}% at weights {(weightEquity * 100).toFixed(0)}%
@@ -322,7 +319,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
       <Note
         record={false}
         tone="warn"
-        text={`The discount rate starts from the US 10-year yield, but these figures are in ${majorUnit(co.currency)}. ${tablePremium === null ? "No country risk premium is listed for this company" : `The ${tablePremium.toFixed(2)}% default premium covers country risk only`}: where inflation in this currency differs from dollar inflation, move the premium by that gap before reading the upside.`}
+        text={`The discount rate starts from the US 10-year yield, but these figures are in ${co.currency}. ${tablePremium === null ? "No country risk premium is listed for this company" : `The ${tablePremium.toFixed(2)}% default premium covers country risk only`}: where inflation in this currency differs from dollar inflation, move the premium by that gap before reading the upside.`}
       />
     ) : null;
   }
@@ -516,15 +513,15 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
 
         <SubHead title="Scenarios" sub="The same model under three futures, with a probability-weighted result." />
         {scenarios.length ? (
-          <div className="row wide-left">
+          <div className="stack">
             <DataTable
               title="Scenario outcomes"
               what="Each scenario flexes growth, the discount rate and terminal growth together, the way they actually move."
               columns={[
                 { key: "scenario", header: "Scenario", render: (r: ScenarioRow) => r.scenario, align: "left" },
-                { key: "growth", header: "Stage 1 growth", render: (r: ScenarioRow) => `${r.growth.toFixed(1)}%` },
-                { key: "discount", header: "Discount rate", render: (r: ScenarioRow) => `${r.discount.toFixed(1)}%` },
-                { key: "terminal", header: "Terminal growth", render: (r: ScenarioRow) => `${r.terminal.toFixed(1)}%` },
+                { key: "growth", header: "Growth", render: (r: ScenarioRow) => `${r.growth.toFixed(1)}%` },
+                { key: "discount", header: "WACC", render: (r: ScenarioRow) => `${r.discount.toFixed(1)}%` },
+                { key: "terminal", header: "Terminal g", render: (r: ScenarioRow) => `${r.terminal.toFixed(1)}%` },
                 { key: "fair", header: "Fair value", render: (r: ScenarioRow) => fmtPrice(r.fairValue, sym) },
                 { key: "upside", header: "Upside", render: (r: ScenarioRow) => (isNum(r.upside) ? `${r.upside >= 0 ? "+" : ""}${r.upside.toFixed(1)}%` : "—") },
                 { key: "prob", header: "Probability", render: (r: ScenarioRow) => `${r.probability.toFixed(0)}%` },

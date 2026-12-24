@@ -9,6 +9,7 @@
 
 import { getJson, getText, retry, UA, type Notes } from "@/lib/data/http";
 import { isNum } from "@/lib/format";
+import { majorUnit, pricesToMajorUnit } from "@/lib/data/currency";
 import type { Statement, Statements } from "@/lib/data/frame";
 import { EMPTY_STATEMENT } from "@/lib/data/frame";
 import type { Info, PriceBar, SearchHit, NewsItem } from "@/lib/data/types";
@@ -148,7 +149,10 @@ interface ChartResponse {
         quote?: { open?: (number | null)[]; high?: (number | null)[]; low?: (number | null)[]; close?: (number | null)[]; volume?: (number | null)[] }[];
         adjclose?: { adjclose?: (number | null)[] }[];
       };
-      events?: { dividends?: Record<string, { amount?: number; date?: number }> };
+      events?: {
+        dividends?: Record<string, { amount?: number; date?: number }>;
+        splits?: Record<string, { date?: number; numerator?: number; denominator?: number }>;
+      };
     }[];
     error?: { description?: string } | null;
   };
@@ -167,11 +171,15 @@ export interface ChartData {
   meta: Record<string, unknown>;
   /** Every dividend in the range, whatever the bar interval. */
   dividends?: { date: string; amount: number }[];
+  splits?: { date: string; ratio: number }[];
 }
 
 /** Daily-or-longer history is returned split- and dividend-adjusted, matching
  *  `auto_adjust=True` in the Python version, so the simulator's returns are
- *  total returns rather than price returns. */
+ *  total returns rather than price returns. `rawClose` keeps the price
+ *  actually quoted on the day, which is what a historical market
+ *  capitalisation needs. Minor-unit quotes (pence) come back in the major
+ *  unit, dividends included. */
 export async function fetchChart(
   ticker: string, range: string, interval: string, revalidate = 900,
 ): Promise<ChartData> {
@@ -191,7 +199,9 @@ export async function fetchChart(
   const url = `${QUERY1}/v8/finance/chart/${encodeURIComponent(ticker)}?${params}`;
   const data = await retry(() => getJson<ChartResponse>(url, { revalidate }));
   const result = data.chart?.result?.[0];
-  if (!result?.timestamp?.length) return { bars: [], meta: result?.meta ?? {} };
+  const { factor: unit } = majorUnit(result?.meta?.currency);
+  const meta = pricesToMajorUnit(result?.meta ?? {});
+  if (!result?.timestamp?.length) return { bars: [], meta };
 
   const quote = result.indicators?.quote?.[0] ?? {};
   const adj = result.indicators?.adjclose?.[0]?.adjclose;
@@ -199,8 +209,11 @@ export async function fetchChart(
 
   const dividends: Record<string, number> = {};
   for (const d of Object.values(result.events?.dividends ?? {})) {
-    if (isNum(d?.date) && isNum(d?.amount)) dividends[toIsoDay(d.date)] = d.amount;
+    if (isNum(d?.date) && isNum(d?.amount)) dividends[toIsoDay(d.date)] = d.amount * unit;
   }
+  const splits = Object.values(result.events?.splits ?? {})
+    .filter((x) => isNum(x?.date) && isNum(x?.numerator) && isNum(x?.denominator) && x.denominator)
+    .map((x) => ({ date: toIsoDay(x.date as number), ratio: (x.numerator as number) / (x.denominator as number) }));
 
   const bars: PriceBar[] = [];
   result.timestamp.forEach((ts, i) => {
@@ -209,7 +222,7 @@ export async function fetchChart(
     // Apply the adjusted-close ratio across the whole bar so highs, lows and
     // opens stay consistent with the close a chart is drawn from.
     const adjClose = adj?.[i];
-    const factor = isNum(adjClose) && close ? adjClose / close : 1;
+    const factor = (isNum(adjClose) && close ? adjClose / close : 1) * unit;
     const date = intraday ? toIsoMinute(ts) : toIsoDay(ts);
     bars.push({
       date,
@@ -217,6 +230,7 @@ export async function fetchChart(
       high: isNum(quote.high?.[i]) ? (quote.high![i] as number) * factor : null,
       low: isNum(quote.low?.[i]) ? (quote.low![i] as number) * factor : null,
       close: close * factor,
+      rawClose: close * unit,
       volume: isNum(quote.volume?.[i]) ? (quote.volume![i] as number) : null,
       dividend: dividends[date.slice(0, 10)],
     });
@@ -225,7 +239,7 @@ export async function fetchChart(
   const paid = Object.entries(dividends)
     .map(([date, amount]) => ({ date, amount }))
     .sort((a, b) => a.date.localeCompare(b.date));
-  return { bars, meta: result.meta ?? {}, dividends: paid };
+  return { bars, meta, splits, dividends: paid };
 }
 
 /** The lightweight quote fields the chart endpoint carries in its metadata.
@@ -235,6 +249,8 @@ export function metaToFastInfo(meta: Record<string, unknown>): Info {
   const n = (k: string) => (isNum(meta[k]) ? (meta[k] as number) : null);
   return {
     last_price: n("regularMarketPrice"),
+    // Not `chartPreviousClose`: that is the close before the requested window
+    // opened, days earlier than yesterday.
     previous_close: n("previousClose"),
     year_high: n("fiftyTwoWeekHigh"),
     year_low: n("fiftyTwoWeekLow"),
@@ -307,7 +323,7 @@ export async function fetchInfo(ticker: string, revalidate = 900): Promise<Info>
   if (!isNum(info.currentPrice) && isNum(info.regularMarketPrice)) {
     info.currentPrice = info.regularMarketPrice;
   }
-  return info;
+  return pricesToMajorUnit(info);
 }
 
 // --- financial statements ----------------------------------------------------
@@ -318,6 +334,8 @@ export async function fetchInfo(ticker: string, revalidate = 900): Promise<Info>
 const INCOME_KEYS: [string, string][] = [
   ["TotalRevenue", "Total Revenue"],
   ["OperatingRevenue", "Operating Revenue"],
+  ["NetInterestIncome", "Net Interest Income"],
+  ["NonInterestIncome", "Non Interest Income"],
   ["CostOfRevenue", "Cost Of Revenue"],
   ["GrossProfit", "Gross Profit"],
   ["OperatingExpense", "Operating Expense"],
@@ -442,84 +460,20 @@ function buildStatement(
   return Object.keys(rows).length ? { periods, rows } : EMPTY_STATEMENT;
 }
 
-/** The currency stamped on the latest reported value of a headline line. */
-function reportedCurrency(results: TimeseriesEntry[], ...types: string[]): string | undefined {
-  for (const type of types) {
-    const rows = results.find((e) => e?.meta?.type?.[0] === type)?.[type];
+/** The currency the accounts are kept in, which every value is tagged with. */
+function statementCurrency(results: TimeseriesEntry[]): string | undefined {
+  for (const entry of results) {
+    const rows = entry?.[entry?.meta?.type?.[0] ?? ""];
     if (!Array.isArray(rows)) continue;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const code = (rows[i] as { currencyCode?: unknown } | null)?.currencyCode;
+    for (const row of rows) {
+      const code = (row as { currencyCode?: unknown } | null)?.currencyCode;
       if (typeof code === "string" && code) return code;
     }
   }
   return undefined;
 }
 
-/** Derive the lines Yahoo sometimes omits but that every module expects. */
-export function completeStatements(s: Statements): Statements {
-  const { inc, cf } = s;
-
-  if (inc.periods.length) {
-    // The provider has been returning nothing at all for total revenue, which
-    // silently emptied growth, margins and both screening scores. Operating
-    // revenue is the same figure for most filers; gross profit plus cost of
-    // revenue rebuilds it where that is missing too.
-    const operating = inc.rows["Operating Revenue"];
-    const gross = inc.rows["Gross Profit"];
-    const cost = inc.rows["Cost Of Revenue"];
-    const revenue = inc.periods.map((_, i) => {
-      const reported = inc.rows["Total Revenue"]?.[i] ?? operating?.[i];
-      if (isNum(reported)) return reported;
-      const g = gross?.[i];
-      const c = cost?.[i];
-      return isNum(g) && isNum(c) ? g + c : null;
-    });
-    if (revenue.some(isNum)) inc.rows["Total Revenue"] = revenue;
-
-    if (!inc.rows["Gross Profit"] && inc.rows["Total Revenue"] && inc.rows["Cost Of Revenue"]) {
-      inc.rows["Gross Profit"] = inc.periods.map((_, i) => {
-        const r = inc.rows["Total Revenue"][i];
-        const c = inc.rows["Cost Of Revenue"][i];
-        return isNum(r) && isNum(c) ? r - c : null;
-      });
-    }
-    if (!inc.rows["EBITDA"] && inc.rows["Normalized EBITDA"]) {
-      inc.rows["EBITDA"] = inc.rows["Normalized EBITDA"];
-    }
-  }
-
-  if (cf.periods.length && !cf.rows["Free Cash Flow"] && cf.rows["Operating Cash Flow"]) {
-    // Capital expenditure is reported as a negative outflow, so free cash flow
-    // is an addition rather than a subtraction.
-    cf.rows["Free Cash Flow"] = cf.periods.map((_, i) => {
-      const o = cf.rows["Operating Cash Flow"][i];
-      const c = cf.rows["Capital Expenditure"]?.[i];
-      return isNum(o) ? o + (isNum(c) ? c : 0) : null;
-    });
-  }
-
-  return {
-    ...s,
-    inc: dropHollowPeriods(s.inc, ["Total Revenue", "Net Income", "Operating Income"]),
-    bs: dropHollowPeriods(s.bs, ["Total Assets"]),
-    cf: dropHollowPeriods(s.cf, ["Operating Cash Flow"]),
-  };
-}
-
-/** The source returns years that carry only a stray line or two. A period with
- *  none of the headline figures draws as an empty column, so it is removed. */
-function dropHollowPeriods(s: Statement, headline: string[]): Statement {
-  const keep = s.periods
-    .map((_, i) => i)
-    .filter((i) => headline.some((name) => isNum(s.rows[name]?.[i])));
-  // A statement with no headline line at all is left as it came.
-  if (!keep.length || keep.length === s.periods.length) return s;
-  return {
-    periods: keep.map((i) => s.periods[i]),
-    rows: Object.fromEntries(Object.entries(s.rows).map(([name, v]) => [name, keep.map((i) => v[i])])),
-  };
-}
-
+/** Statements exactly as the provider returned them, gaps included. */
 export async function fetchStatements(
   ticker: string, quarterly = false, revalidate = 3600,
 ): Promise<Statements> {
@@ -543,12 +497,12 @@ export async function fetchStatements(
   );
 
   const results = data.timeseries?.result ?? [];
-  return completeStatements({
+  return {
     inc: buildStatement(results, INCOME_KEYS, prefix),
     bs: buildStatement(results, BALANCE_KEYS, prefix),
     cf: buildStatement(results, CASHFLOW_KEYS, prefix),
-    currency: reportedCurrency(results, `${prefix}TotalAssets`, `${prefix}TotalRevenue`),
-  });
+    currency: statementCurrency(results),
+  };
 }
 
 // --- search ------------------------------------------------------------------
@@ -768,7 +722,8 @@ function parseNewsItem(n: Record<string, unknown>): NewsItem | null {
     time = Number.isNaN(parsed) ? null : parsed;
   }
 
-  return { title, publisher, link, time };
+  // The link is rendered as an anchor, so only a web address is allowed through.
+  return { title, publisher, link: /^https?:\/\//i.test(link) ? link : "", time };
 }
 
 export async function fetchNews(ticker: string, maxItems = 6): Promise<NewsItem[]> {
@@ -800,18 +755,18 @@ export async function fetchNews(ticker: string, maxItems = 6): Promise<NewsItem[
 
 /** US 10-year yield, used as the CAPM risk-free rate. Falls back to a
  *  documented constant so the DCF never dies on a network hiccup. */
-export async function fetchRiskFreeRate(notes?: Notes): Promise<number> {
+export async function fetchRiskFreeRate(notes?: Notes): Promise<{ rate: number; live: boolean }> {
   try {
     const { bars } = await fetchChart("^TNX", "5d", "1d", 1800);
     const closes = bars.map((b) => b.close).filter(isNum) as number[];
     if (closes.length) {
       const v = closes[closes.length - 1] / 100;
-      if (v > 0 && v < 0.25) return v;
+      if (v > 0 && v < 0.25) return { rate: v, live: true };
     }
   } catch (err) {
     notes?.error("risk-free rate", err);
   }
-  return 0.042;
+  return { rate: 0.042, live: false };
 }
 
 const MAJORS = new Set(["EUR", "GBP", "AUD", "NZD"]);

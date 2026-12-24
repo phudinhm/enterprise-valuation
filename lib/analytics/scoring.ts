@@ -13,7 +13,11 @@ export function altmanZ(bs: Row, inc: Row, mcap: Num): number | null {
   const tl = bs["Total Liabilities Net Minority Interest"];
   if (!isNum(ta) || ta <= 0 || !isNum(tl) || tl <= 0) return null;
   if (!isNum(mcap) || mcap <= 0) return null;
-  const wc = (bs["Current Assets"] ?? 0) - (bs["Current Liabilities"] ?? 0);
+  // Banks and insurers do not split their balance sheet into current and
+  // non-current, and the model was never fitted to them. Treating the gap as
+  // zero would report nearly every bank as close to insolvency.
+  if (!isNum(bs["Current Assets"]) || !isNum(bs["Current Liabilities"])) return null;
+  const wc = bs["Current Assets"] - bs["Current Liabilities"];
   const re = bs["Retained Earnings"] ?? 0;
   const ebit = inc["EBIT"] ?? inc["Operating Income"] ?? 0;
   const sales = inc["Total Revenue"] ?? 0;
@@ -62,8 +66,12 @@ export function piotroskiF(
     `${ratio(cr)} vs ${ratio(crPrev)}`,
   );
 
-  const sh = bs["Share Issued"] ?? bs["Ordinary Shares Number"];
-  const shPrev = bsPrev["Share Issued"] ?? bsPrev["Ordinary Shares Number"];
+  // Outstanding, not issued: shares bought back stay "issued" when they are
+  // held in treasury, which would hide every buyback.
+  const line = isNum(bs["Ordinary Shares Number"]) && isNum(bsPrev["Ordinary Shares Number"])
+    ? "Ordinary Shares Number" : "Share Issued";
+  const sh = bs[line];
+  const shPrev = bsPrev[line];
   add(
     "No share dilution",
     isNum(sh) && isNum(shPrev) && sh <= shPrev,

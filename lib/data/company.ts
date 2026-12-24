@@ -11,12 +11,14 @@
 import { isNum, safeDiv, pickNum } from "@/lib/format";
 import { Notes, settle } from "@/lib/data/http";
 import {
-  fetchChart, fetchInfo, fetchStatements, metaToFastInfo, fetchRiskFreeRate, estimateBeta, fetchFxRate,
+  fetchChart, fetchInfo, fetchStatements, metaToFastInfo, fetchRiskFreeRate, fetchFxRate, estimateBeta,
 } from "@/lib/data/yahoo";
 import { stooqWindow } from "@/lib/data/stooq";
-import { fetchSecStatements } from "@/lib/data/sec";
-import { EMPTY_STATEMENTS, isEmpty, last, prior, median, dropna, col } from "@/lib/data/frame";
-import { alignInfo, alignStatements, majorUnit, needsAlignment } from "@/lib/data/currency";
+import { fetchSecFacts, secCikPossible, secStatements } from "@/lib/data/sec";
+import type { CompanyFacts, Split } from "@/lib/data/sec";
+import { APPROX_EPS, deriveLines, shareDates, supplement, tidy } from "@/lib/data/merge";
+import { accountsToQuoteCurrency, repairMultiples, withoutAccounts } from "@/lib/data/currency";
+import { EMPTY_STATEMENTS, isEmpty, last, prior, median, dropna, col, toDisplay } from "@/lib/data/frame";
 import type { Statements } from "@/lib/data/frame";
 import type { Company, Info, PriceBar } from "@/lib/data/types";
 import { DATA_SOURCE } from "@/lib/constants";
@@ -41,29 +43,53 @@ const FAST_INFO_MAP: [string, string][] = [
   ["twoHundredDayAverage", "two_hundred_day_average"],
 ];
 
-/** Statements from the primary source, falling back to the regulator's own
- *  filings when the primary returns nothing. */
-async function loadStatements(
-  ticker: string, quarterly: boolean, notes: Notes,
-): Promise<Statements> {
-  const primary = await settle(
-    fetchStatements(ticker, quarterly),
-    EMPTY_STATEMENTS,
-    notes,
-    `statements (${quarterly ? "quarterly" : "annual"})`,
-  );
-  if (!isEmpty(primary.inc) || !isEmpty(primary.bs) || !isEmpty(primary.cf)) {
-    notes.source("financial statements", DATA_SOURCE);
-    return primary;
+/** Years and quarters kept. The primary source usually carries four usable
+ *  years; the fifth comes from the regulator where there is one. */
+const YEARS_KEPT = 5;
+const QUARTERS_KEPT = 8;
+
+interface FinishedStatements {
+  statements: Statements;
+  /** Lines whose gaps were filled from SEC filings. */
+  filled: string[];
+  /** Lines computed from other reported lines. */
+  computed: string[];
+}
+
+/** Repairs one basis of the statements: gaps filled from the regulator, then
+ *  from accounting identities, then placeholder periods dropped. */
+export function finishStatements(
+  primary: Statements, facts: CompanyFacts | null, quarterly: boolean, splits: Split[] = [],
+): FinishedStatements {
+  const backup = tidy(secStatements(facts, quarterly, primary.currency, splits), quarterly ? 12 : 7);
+  const { statements: merged, filled } = supplement(primary, backup);
+  const { statements, derived } = deriveLines(shareDates(merged));
+  return { statements: tidy(statements, quarterly ? QUARTERS_KEPT : YEARS_KEPT), filled, computed: derived };
+}
+
+function hasStatements(s: Statements): boolean {
+  return !isEmpty(s.inc) || !isEmpty(s.bs) || !isEmpty(s.cf);
+}
+
+/** Why the annual history is shorter than five years, in the reader's terms. */
+function historyNote(
+  ticker: string, years: number, currency: string, facts: CompanyFacts | null, errors: string[],
+): string | null {
+  if (!years || years >= YEARS_KEPT) return null;
+  const have = `${years} annual period${years === 1 ? " is" : "s are"} available for ${ticker}. `;
+  if (facts && currency === "USD") return `${have}The company's SEC filings do not carry comparable earlier years.`;
+  const lookup = secCikPossible(ticker);
+  // A foreign issuer that files with the SEC does so under IFRS, in its own
+  // currency, with a different set of line names.
+  if (lookup === "unsupported" || currency !== "USD") {
+    return `${have}${DATA_SOURCE} publishes about four years, and the free source for a fifth (SEC EDGAR) is read for US companies only.`;
   }
-  const backup = await settle(
-    fetchSecStatements(ticker, quarterly), EMPTY_STATEMENTS, notes, "SEC company facts",
-  );
-  if (!isEmpty(backup.inc) || !isEmpty(backup.bs) || !isEmpty(backup.cf)) {
-    notes.source("financial statements", "SEC EDGAR (XBRL company facts)");
-    return backup;
+  if (lookup === "unconfigured") {
+    return `${have}A fifth year is available from SEC EDGAR once the SEC_CONTACT environment variable is set on this deployment.`;
   }
-  return primary;
+  return errors.some((e) => e.startsWith("SEC company facts"))
+    ? `${have}SEC EDGAR, which supplies the fifth year, did not answer; refresh to try again.`
+    : `${have}No SEC filing record was found for this symbol, so there is no source for a fifth year.`;
 }
 
 /** Price history from the primary source, falling back to Stooq. Intraday
@@ -100,6 +126,7 @@ export async function loadHistory(
  *  would have returned — not an estimate of something else. */
 async function rebuildFromStatements(
   ticker: string, merged: Info, annual: Statements, price: number | null, derived: Set<string>,
+  foreignAccounts: boolean,
 ): Promise<Info> {
   const { inc, bs, cf } = annual;
   const put = (key: string, value: number | null | undefined) => {
@@ -110,7 +137,9 @@ async function rebuildFromStatements(
   };
 
   let shares = pickNum(merged, "sharesOutstanding");
-  if (!isNum(shares)) {
+  // A depositary receipt stands for several ordinary shares (five, for TSMC), so
+  // the statement's share count cannot be multiplied by the quoted price.
+  if (!isNum(shares) && !foreignAccounts) {
     shares =
       last(bs, "Ordinary Shares Number", "Share Issued") ??
       last(inc, "Diluted Average Shares", "Basic Average Shares");
@@ -143,7 +172,7 @@ async function rebuildFromStatements(
   const curAssets = last(bs, "Current Assets");
   const curLiab = last(bs, "Current Liabilities");
 
-  let eps = last(inc, "Diluted EPS", "Basic EPS");
+  let eps = foreignAccounts ? null : last(inc, "Diluted EPS") ?? last(inc, "Basic EPS");
   if (!isNum(eps) && isNum(netIncome) && isNum(shares) && shares) eps = netIncome / shares;
 
   let fcf = last(cf, "Free Cash Flow");
@@ -217,6 +246,10 @@ function normalisedFreeCashFlow(cf: Statements["cf"], fallback: number | null): 
   return fallback;
 }
 
+function convertStatements(s: Statements, rate: number, currency: string): Statements {
+  return { inc: toDisplay(s.inc, rate), bs: toDisplay(s.bs, rate), cf: toDisplay(s.cf, rate), currency };
+}
+
 export interface LoadCompanyResult {
   company: Company | null;
   reason?: string;
@@ -230,7 +263,7 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
 
   // Everything the page needs, fetched concurrently: the sequential version was
   // four round trips deep before the first pixel.
-  const [rawInfo, chart, rawAnnual, rawQuarterly, dividendChart, riskFree] = await Promise.all([
+  const [rawInfo, chart, rawAnnual, rawQuarterly, facts, dividendChart, riskFree] = await Promise.all([
     settle(fetchInfo(symbol), {} as Info, notes, "quote endpoint"),
     settle(
       fetchChart(symbol, "5d", "1d"),
@@ -238,13 +271,14 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
       notes,
       "chart metadata",
     ),
-    loadStatements(symbol, false, notes),
-    loadStatements(symbol, true, notes),
+    settle(fetchStatements(symbol, false), EMPTY_STATEMENTS, notes, "statements (annual)"),
+    settle(fetchStatements(symbol, true), EMPTY_STATEMENTS, notes, "statements (quarterly)"),
+    settle(fetchSecFacts(symbol), null, notes, "SEC company facts"),
     settle(
-      // Monthly bars: only the dividend events are read, so daily bars would be
-      // twenty times the payload for nothing.
+      // Monthly bars: only the dividend and split events are read, so daily bars
+      // would be twenty times the payload for nothing.
       fetchChart(symbol, "5y", "1mo", 3600),
-      { bars: [] as PriceBar[], meta: {} as Record<string, unknown>, dividends: [] },
+      { bars: [], meta: {} } as Awaited<ReturnType<typeof fetchChart>>,
       notes,
       "dividend history",
     ),
@@ -255,9 +289,22 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
   const derived = new Set<string>();
   let merged: Info = { ...rawInfo };
   const closes = chart.bars.map((b) => b.close).filter(isNum) as number[];
-  // The quote metadata omits the previous close on a multi-day range; its
-  // `chartPreviousClose` is the close before the range started, not yesterday.
-  if (!isNum(fast.previous_close) && closes.length >= 2) fast.previous_close = closes[closes.length - 2];
+
+  const splits = dividendChart.splits ?? [];
+  const annualDone = finishStatements(rawAnnual, facts, false, splits);
+  const quarterlyDone = finishStatements(rawQuarterly, facts, true, splits);
+  let annual = annualDone.statements;
+  let quarterly = quarterlyDone.statements;
+  const filled = [...new Set([...annualDone.filled, ...quarterlyDone.filled])].sort();
+  const computedLines = [...new Set([...annualDone.computed, ...quarterlyDone.computed])].sort();
+  if (hasStatements(annual) || hasStatements(quarterly)) {
+    notes.source(
+      "financial statements",
+      !hasStatements(rawAnnual) && !hasStatements(rawQuarterly)
+        ? "SEC EDGAR (XBRL company facts)"
+        : filled.length ? `${DATA_SOURCE}, gaps filled from SEC EDGAR` : DATA_SOURCE,
+    );
+  }
 
   for (const [key, fastKey] of FAST_INFO_MAP) {
     if (!isNum(merged[key]) && isNum(fast[fastKey])) {
@@ -269,6 +316,34 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
   if (!merged.exchange && fast.exchange) merged.exchange = fast.exchange;
   if (!merged.shortName && fast.shortName) merged.shortName = fast.shortName;
   if (!merged.longName && fast.longName) merged.longName = fast.longName;
+
+  // Accounts are often kept in another currency than the shares trade in.
+  const quoteCurrency = (merged.currency as string) || "USD";
+  const statementCurrency =
+    annual.currency ?? quarterly.currency ?? (merged.financialCurrency as string) ?? quoteCurrency;
+  const foreignAccounts = statementCurrency !== quoteCurrency;
+  let statementFx: number | null = 1;
+  if (foreignAccounts) {
+    statementFx = await fetchFxRate(statementCurrency, quoteCurrency).catch(() => null);
+    if (isNum(statementFx)) {
+      annual = convertStatements(annual, statementFx, quoteCurrency);
+      quarterly = convertStatements(quarterly, statementFx, quoteCurrency);
+      merged = accountsToQuoteCurrency(merged, statementFx, last(quarterly.bs, "Stockholders Equity") ?? last(annual.bs, "Stockholders Equity"));
+    } else {
+      // Two currencies on one page would look plausible and be wrong, so the
+      // accounts are withheld until a rate is available.
+      notes.error("statement currency", `no ${statementCurrency} to ${quoteCurrency} rate, so the accounts are not shown`);
+      annual = EMPTY_STATEMENTS;
+      quarterly = EMPTY_STATEMENTS;
+      merged = withoutAccounts(merged);
+    }
+  }
+
+  const checked = repairMultiples(
+    merged, last(quarterly.bs, "Stockholders Equity") ?? last(annual.bs, "Stockholders Equity"),
+  );
+  merged = checked.info;
+  for (const key of checked.repaired) derived.add(key);
 
   // Price without touching the rebuilt snapshot, so the rebuild below can use
   // it without recursing into the thing it is building.
@@ -283,29 +358,9 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     }
   }
 
-  // One currency for everything from here on: the one the shares trade in.
-  const quoteCurrency = (merged.currency as string) || "USD";
-  const reporting =
-    rawAnnual.currency ?? (merged.financialCurrency as string | undefined) ?? majorUnit(quoteCurrency);
-  const reportingRate = needsAlignment(quoteCurrency, reporting)
-    ? await fetchFxRate(reporting, quoteCurrency)
-    : 1;
-  const annual = alignStatements(rawAnnual, reportingRate);
-  const quarterly = alignStatements(rawQuarterly, reportingRate);
-  merged = alignInfo(merged, {
-    quote: quoteCurrency,
-    reporting,
-    rate: reportingRate,
-    price,
-    equity: last(quarterly.bs, "Stockholders Equity") ?? last(annual.bs, "Stockholders Equity"),
-  });
-  if (reportingRate === null) {
-    notes.error("currency", `No ${reporting} to ${quoteCurrency} rate, so statement figures are withheld`);
-  }
-
   const quoteFields = QUOTE_METRICS.filter((k) => isNum(merged[k])).length;
   if (quoteFields < 6) {
-    await rebuildFromStatements(symbol, merged, annual, price, derived);
+    await rebuildFromStatements(symbol, merged, annual, price, derived, foreignAccounts);
   }
 
   if (!isNum(price) && isNum(merged.currentPrice)) price = merged.currentPrice as number;
@@ -313,7 +368,10 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     return { company: null, reason: "no usable data" };
   }
 
-  const shares = pickNum(merged, "sharesOutstanding", "impliedSharesOutstanding");
+  // The implied count covers every share class. Berkshire's listed B shares alone
+  // are two thirds of the company, and dividing equity value by them overstates
+  // the value of each by half.
+  const shares = pickNum(merged, "impliedSharesOutstanding", "sharesOutstanding");
   const marketCapRaw = pickNum(merged, "marketCap");
   const marketCap =
     isNum(marketCapRaw) && marketCapRaw > 0
@@ -337,14 +395,20 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     netDebt = (isNum(d) ? d : 0) - (isNum(c) ? c : 0);
   }
 
+  // The computed EPS is only comparable with the quoted price when both count
+  // the same shares. For a depositary receipt, or a filer that counts in class A
+  // equivalents, they do not.
+  const reportedShares = last(annual.bs, "Ordinary Shares Number", "Share Issued");
+  if (isNum(reportedShares) && isNum(shares) && Math.abs(reportedShares / shares - 1) > 0.2) {
+    for (const s of [annual, quarterly]) delete s.inc.rows[APPROX_EPS];
+  }
+
   const baseFcf = baseFreeCashFlow(annual.cf, merged);
 
   const company: Company = {
     ticker: symbol,
     name: (merged.longName as string) || (merged.shortName as string) || symbol,
     currency: quoteCurrency,
-    reportingCurrency: reporting,
-    reportingRate,
     sector: (merged.sector as string) || "—",
     industry: (merged.industry as string) || "—",
     exchange: (merged.exchange as string) || "—",
@@ -355,7 +419,9 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     annual,
     quarterly,
     price,
-    previousClose: pickNum(merged, "previousClose", "regularMarketPreviousClose") ?? price,
+    previousClose:
+      pickNum(merged, "previousClose", "regularMarketPreviousClose") ??
+      chart.bars.at(-2)?.rawClose ?? chart.bars.at(-2)?.close ?? price,
     shares: isNum(shares) && shares > 0 ? shares : null,
     marketCap,
     netDebt,
@@ -364,7 +430,13 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     dividendHistory: (dividendChart.dividends ?? []).filter((d) => d.amount > 0),
     sources: notes.sources,
     errors: notes.list(),
-    riskFreeRate: riskFree,
+    riskFreeRate: riskFree.rate,
+    riskFreeLive: riskFree.live,
+    statementCurrency,
+    statementFx,
+    filledLines: filled,
+    computedLines: computedLines.filter((n) => annual.inc.rows[n] || annual.cf.rows[n] || quarterly.inc.rows[n] || quarterly.cf.rows[n]),
+    historyNote: historyNote(symbol, annual.inc.periods.length, statementCurrency, facts, notes.list()),
   };
 
   return { company };

@@ -2,6 +2,7 @@
 // as a bridge rather than a single opaque number.
 
 import { isNum, clamp, safeDiv, type Num } from "@/lib/format";
+import { alignTo, last, seriesWithPeriods, type Statement } from "@/lib/data/frame";
 
 export interface DcfResult {
   fairValue: number;
@@ -241,4 +242,13 @@ export function impliedCostOfDebt(interestExpense: Num, totalDebt: Num, fallback
     return clamp(Math.abs(interestExpense) / totalDebt, 0.005, 0.2);
   }
   return fallback;
+}
+
+/** Cost of debt from the latest year that discloses interest, against the debt
+ *  of that same year rather than of whichever year is most recent. */
+export function costOfDebt(inc: Statement, bs: Statement): number {
+  const interest = seriesWithPeriods(inc, "Interest Expense");
+  const period = interest.periods.at(-1);
+  const debt = period ? alignTo(bs, [period], "Total Debt")?.[0] : null;
+  return impliedCostOfDebt(interest.values.at(-1), debt ?? last(bs, "Total Debt"));
 }

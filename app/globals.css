@@ -261,9 +261,13 @@ button.btn:disabled { opacity: .5; cursor: not-allowed; }
 
 /* ---------- Layout helpers ---------- */
 .row { display: grid; gap: var(--gap); align-items: start; }
-.row.two { grid-template-columns: 1fr 1fr; }
-.row.wide-left { grid-template-columns: 1.3fr 1fr; }
-.row.wide-right { grid-template-columns: 1fr 1.3fr; }
+/* minmax(0, …): a wide table or chart scrolls inside its column instead of
+   stretching it and squeezing its neighbour. */
+.row.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.row.wide-left { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
+.row.wide-right { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+/* A narrow column of controls beside the results they drive. */
+.row.rail { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .stack { display: flex; flex-direction: column; gap: var(--gap); }
 .controls { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
 .controls > * { min-width: 180px; }
@@ -492,7 +496,7 @@ table.editor input, table.editor select { padding: 5px 8px; font-size: 13px; }
   .score-row { grid-template-columns: 118px 1fr 40px; gap: 9px; }
   .exp-row, .defn-row { grid-template-columns: 1fr; gap: 3px; }
   .verdict-score { font-size: 38px; }
-  .row.two, .row.wide-left, .row.wide-right { grid-template-columns: 1fr; }
+  .row.two, .row.wide-left, .row.wide-right, .row.rail { grid-template-columns: minmax(0, 1fr); }
   .tabs button { font-size: 13.5px; padding: 0 12px; }
   .monogram { width: 40px; height: 40px; }
   .monogram:not(.has-logo) { display: none; }
