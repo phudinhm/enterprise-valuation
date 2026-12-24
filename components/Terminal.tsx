@@ -8,6 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import Sidebar, { type TerminalState } from "@/components/Sidebar";
 import { ReportProvider } from "@/components/report";
+import CompanyLogo from "@/components/ui/CompanyLogo";
 import { EmptyState, Banner, Caption, RangeBar, Loading } from "@/components/ui/primitives";
 import ModuleHost from "@/components/modules/ModuleHost";
 import Provenance from "@/components/Provenance";
@@ -17,7 +18,7 @@ import {
   APP_NAME, DATA_SOURCE, INTERVALS, MARKETS, MODULES, currencySymbol, marketLabel,
   moduleToSlug, periodLabel, slugToModule, type StatementBasis,
 } from "@/lib/constants";
-import { asPct, isNum, monogram, price as fmtPrice, pickNum } from "@/lib/format";
+import { asPct, isNum, price as fmtPrice, pickNum } from "@/lib/format";
 import { computeExtras } from "@/lib/analytics/scorecard";
 import type { Company } from "@/lib/data/types";
 
@@ -221,7 +222,7 @@ function CompanyHeader({
     <>
       <div className="hdr">
         <div className="hdr-left">
-          <div className="monogram">{monogram(company.name)}</div>
+          <CompanyLogo name={company.name} website={company.info.website} />
           <div style={{ minWidth: 0 }}>
             <div className="eyebrow">
               {company.ticker} · {marketLabel(company.ticker)}

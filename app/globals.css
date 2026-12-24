@@ -307,6 +307,9 @@ button.btn:disabled { opacity: .5; cursor: not-allowed; }
   border-radius: var(--r-pill); background: var(--tone, var(--accent));
 }
 .note-title { font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; margin-bottom: 7px; opacity: .85; }
+/* Beside a card, the note starts on the same line as the card. */
+.row > .note { margin-top: 0; }
+.row + .kpi-grid { margin-top: var(--gap); }
 .note p { margin: 0 0 8px; }
 .note ul { margin: 6px 0 7px 19px; padding: 0; }
 .note li { margin-bottom: 6px; }
@@ -353,7 +356,12 @@ details.explain > div { padding: 8px 0 4px; }
   width: 48px; height: 48px; border-radius: var(--r-md); display: flex; align-items: center;
   justify-content: center; font-weight: 800; font-size: 17px; flex: 0 0 auto;
   background: var(--neu-bg); color: var(--accent);
+  position: relative; overflow: hidden;
 }
+/* Logos are drawn for white, so they keep a white tile in every theme. */
+.monogram img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 8px; background: #fff; opacity: 0; }
+.monogram.has-logo { border: 1px solid var(--border); }
+.monogram.has-logo img { opacity: 1; }
 
 /* ---------- 52-week range bar ---------- */
 .rng { margin-top: 10px; }
@@ -486,7 +494,9 @@ table.editor input, table.editor select { padding: 5px 8px; font-size: 13px; }
   .verdict-score { font-size: 38px; }
   .row.two, .row.wide-left, .row.wide-right { grid-template-columns: 1fr; }
   .tabs button { font-size: 13.5px; padding: 0 12px; }
-  .monogram { display: none; }
+  .monogram { width: 40px; height: 40px; }
+  .monogram:not(.has-logo) { display: none; }
+  .monogram img { padding: 6px; }
   .hdr-chip { font-size: 11.5px; }
 }
 

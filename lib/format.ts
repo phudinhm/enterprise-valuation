@@ -173,9 +173,7 @@ export function dividendFacts(info: Record<string, unknown>, px: Num): DividendF
   };
 }
 
-/** Initials tile used in place of a remote logo lookup. Third-party logo
- *  services fail often enough (and add a blocking request) that a rendered
- *  monogram is both faster and more reliable. */
+/** Initials shown in the header until, or instead of, the company's logo. */
 export function monogram(name: string): string {
   const words = (name || "").split(/[^A-Za-z0-9]+/).filter(Boolean);
   return (words.slice(0, 2).map((w) => w[0]).join("") || "?").toUpperCase();

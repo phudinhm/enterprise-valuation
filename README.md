@@ -65,6 +65,10 @@ company universe is bundled with the app:
 
   Whichever source answered is named in the provenance panel at the foot of
   every view.
+* **Company logos** come from the DuckDuckGo icon service, with Google's favicon
+  service behind it. The server asks for them by the company's web domain, so a
+  reader's browser never calls either; without a usable logo the header shows
+  the company's initials.
 * **Primary sources are linked per market**, with that market's own reporting
   rhythm: SEC EDGAR for the US, HOSE and Vietstock for Vietnam, EDINET for
   Japan, HKEXnews for Hong Kong, and so on.
