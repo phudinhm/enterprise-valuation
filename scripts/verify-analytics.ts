@@ -5,13 +5,13 @@
 // Every expected figure below is derived from the model's own definition, not
 // from a previous run of this code.
 
-import { dcf, impliedGrowth, grahamNumber, lynchValue, capmWacc, effectiveTaxRate, impliedCostOfDebt } from "@/lib/analytics/valuation";
+import { dcf, impliedGrowth, grahamNumber, lynchValue, capmWacc, effectiveTaxRate, impliedCostOfDebt, toFcff, tornado, fairValueOf, justifiedPb } from "@/lib/analytics/valuation";
 import { altmanZ, piotroskiF } from "@/lib/analytics/scoring";
 import { xirr, twrr, twrIndex, simulatePosition, effectivePositions } from "@/lib/analytics/portfolio";
 import { normPpf, riskStats, dailyReturns, drawdownSeries, simulatePaths, correlationMatrix, histogram } from "@/lib/analytics/risk";
 import { enrich, sma, ema, rsi } from "@/lib/analytics/indicators";
 import { buildForecast, detectShocks } from "@/lib/analytics/forecast";
-import { buildScorecard, computeExtras, leverageMultiple, scale } from "@/lib/analytics/scorecard";
+import { buildScorecard, computeExtras, isLender, leverage, leverageMultiple, scale } from "@/lib/analytics/scorecard";
 import {
   alignTo, lastPair, lineGrowth, median, pctChange, quantile, stdev, toDisplay, ttmFromQuarters, yearLabels,
   type Statement, type Statements,
@@ -23,6 +23,8 @@ import { accountsToQuoteCurrency, majorUnit, pricesToMajorUnit } from "@/lib/dat
 import type { Company } from "@/lib/data/types";
 import { money, pct, asPct, ratio, dividendYield, deAsRatio, safeDiv, cagr, monogram } from "@/lib/format";
 import { stooqSymbol } from "@/lib/data/stooq";
+import { countryPremium } from "@/lib/analytics/country";
+import { defaultGrowth, valuationBeta } from "@/lib/analytics/valuation";
 import { markdownToHtml } from "@/components/ui/markdown";
 
 let failures = 0;
@@ -63,6 +65,8 @@ eq("cagr refuses a negative start", cagr(-100, 50, 3), null);
 
 // debtToEquity arrives as a percentage; anything above 5 must be scaled.
 near("deAsRatio scales a percentage", deAsRatio(154), 1.54);
+// The provider reports debt to equity as a percentage at every size.
+near("deAsRatio scales a small percentage too", deAsRatio(4), 0.04);
 near("deAsRatio reads a small figure as a percentage too", deAsRatio(1.99), 0.0199);
 
 // Yield is derived from the rate first, because the reported field has meant
@@ -343,6 +347,62 @@ eq("pctChange has no first value", pctChange([100, 110])[0], null);
 near("pctChange is period-on-period", pctChange([100, 110])[1]!, 0.1, 1e-12);
 eq("year labels use the fiscal year", yearLabels(["2024-09-28"]), ["FY2024"]);
 eq("quarterly labels name the month", yearLabels(["2024-09-28"], "Quarterly"), ["Sep 2024"]);
+
+console.log("Regressions");
+{
+  // A missing quarter must not produce a three-quarter "year".
+  const gap = {
+    periods: ["2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-09-30"],
+    rows: { "Total Revenue": [1, 2, 3, 4, 5] },
+  };
+  eq("TTM refuses a window with a missing quarter", ttmFromQuarters(gap).periods, []);
+  const full = {
+    periods: ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"],
+    rows: { "Basic Average Shares": [10, 10, 11, 12], "Operating Cash Flow": [1, null, 1, 1] },
+  };
+  eq("TTM averages the share count rather than summing it", ttmFromQuarters(full).rows["Basic Average Shares"], [10.75]);
+  const cash = ttmFromQuarters({ periods: full.periods, rows: { "End Cash Position": [5, 6, 7, 8], "Beginning Cash Position": [4, 5, 6, 7] } });
+  eq("TTM keeps cash balances as levels", [cash.rows["Beginning Cash Position"], cash.rows["End Cash Position"]], [[4], [8]]);
+  eq("TTM does not total a line with a hole in it", ttmFromQuarters(full).rows["Operating Cash Flow"], [null]);
+}
+{
+  eq("a loss maker with debt is not negative leverage", leverage(100, -5).state, "no earnings");
+  eq("net cash is recognised", leverage(-100, -5).state, "net cash");
+  const bank = { sector: "Financial Services", industry: "Banks—Regional", info: { ebitda: 5 } } as unknown as Company;
+  const network = { sector: "Financial Services", industry: "Credit Services", info: { ebitda: 5 } } as unknown as Company;
+  ok("a bank is treated as a lender", isLender(bank));
+  ok("a payment network is not", !isLender(network));
+  near("a fall from the first price is a drawdown", Math.min(...drawdownSeries([100, 80, 90])), -0.2);
+  near("a tax credit on a loss uses the fallback rate", effectiveTaxRate(-100, -20), 0.21);
+}
+{
+  near("FCFF adds back after-tax interest and deducts stock pay", toFcff(100, 10, 0.2, 5), 103);
+  near("justified P/B is (ROE - g) / (Ke - g)", justifiedPb(0.15, 0.1, 0.03)!, 0.12 / 0.07);
+  const end = dcf(100, 0.05, 5, "fade", 0.09, 0.02, 0, 1)!;
+  const mid = dcf(100, 0.05, 5, "fade", 0.09, 0.02, 0, 1, { midYear: true })!;
+  near("mid-year discounting lifts value by half a year", mid.enterpriseValue / end.enterpriseValue, Math.sqrt(1.09), 1e-9);
+  near("the fade lands next to the terminal rate", end.projectedFcf[9] / end.projectedFcf[8] - 1, 0.05 - (0.03 * 5) / 6, 1e-9);
+  const base = { fcf: 100, g1: 0.08, years1: 5, wacc: 0.09, terminalG: 0.025, netDebt: 0, shares: 1 };
+  const rows = tornado(base);
+  const swings = rows.map((r) => Math.abs(r.high - r.low));
+  ok("tornado is sorted by swing", swings.every((v, i) => i === 0 || v <= swings[i - 1]));
+  const implied = impliedGrowth(fairValueOf(base), 100, 5, "fade", 0.09, 0.025, 0, 1, { midYear: true });
+  near("reverse DCF recovers the growth behind a price", implied, 0.08, 1e-6);
+}
+
+eq("new money does not move the time-weighted line", twrIndex([100, 220, 231], [100, 100, 0]).map(Math.round), [100, 120, 126]);
+
+{
+  eq("a negative beta is held at the floor", valuationBeta(-0.21), 0.6);
+  eq("one strong quarter cannot set the growth default", defaultGrowth(0.36, 1.37, -0.11), 0.05);
+}
+
+{
+  eq("the US carries no country premium", countryPremium("United States"), 0);
+  eq("country premium is measured over the US", countryPremium("Vietnam"), 3.5);
+  eq("provider spellings are matched", countryPremium("South Korea"), 0.39);
+  eq("an unlisted country is reported as such", countryPremium("Atlantis"), null);
+}
 
 console.log("Statement repair");
 {

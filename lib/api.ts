@@ -2,11 +2,15 @@
 // keep a short copy so flipping between modules is instant.
 
 
+/** `seconds` of 0 means "do not keep this": used for degraded or empty results,
+ *  so one bad upstream minute is not replayed from the edge for hours. */
 export function json(data: unknown, seconds = 300): Response {
   return new Response(JSON.stringify(data), {
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": `public, max-age=0, s-maxage=${seconds}, stale-while-revalidate=${seconds * 4}`,
+      "cache-control": seconds > 0
+        ? `public, max-age=0, s-maxage=${seconds}, stale-while-revalidate=${seconds * 4}`
+        : "no-store",
     },
   });
 }

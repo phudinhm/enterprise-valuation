@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import { bars, line, waterfall, CATEGORY_AXIS, csvFrom, secondaryAxisLayout } from "@/components/modules/shared";
-import { buildScorecard, isBank, leverageMultiple, qualityFlags } from "@/lib/analytics/scorecard";
+import { buildScorecard, isLender, leverage as netLeverage, qualityFlags } from "@/lib/analytics/scorecard";
 import { grahamNumber } from "@/lib/analytics/valuation";
 import { col, last, toDisplay, yearLabels, latestRow, isEmpty } from "@/lib/data/frame";
 import {
@@ -36,12 +36,13 @@ export default function ExecutiveDashboard(props: ModuleProps) {
   const bandColour = (total ?? 0) >= 65 ? theme.success : (total ?? 0) >= 40 ? theme.warning : theme.danger;
 
   const pe = pickNum(info, "trailingPE");
-  const fcfYield = isBank(co) ? null : safeDiv(co.baseFcf, co.marketCap);
+  const fcfYield = isLender(co) ? null : safeDiv(co.baseFcf, co.marketCap);
   const de = deAsRatio(pickNum(info, "debtToEquity"));
   const ev = pickNum(info, "enterpriseValue");
   const divFacts = dividendFacts(info, co.price);
   const divYield = divFacts.yield;
-  const ndEbitda = leverageMultiple(co);
+  const lender = isLender(co);
+  const lev = lender ? netLeverage(null, null) : netLeverage(co.netDebt, pickNum(info, "ebitda"));
 
   const scored = scorecard.pillars.filter((p) => isNum(p.score));
   const strongest = scored.length ? scored.reduce((a, b) => ((b.score ?? 0) > (a.score ?? 0) ? b : a)) : null;
@@ -53,12 +54,14 @@ export default function ExecutiveDashboard(props: ModuleProps) {
     `**${fmtPrice((co.price ?? 0) * fx, sym)}**.`,
     "",
     `- **What the market pays.** ${isNum(pe) && pe > 0 ? `A trailing P/E of ${ratio(pe)}` : "Earnings are negative or unreported, so P/E is not meaningful"}` +
-      `${fcfYield !== null ? ` and a free cash flow yield of ${asPct(fcfYield)}` : ""}.` +
+      `${!lender && fcfYield !== null ? ` and a free cash flow yield of ${asPct(fcfYield)}` : ""}.` +
       `${isNum(extras.vsSma200) ? ` The shares sit ${asPct(extras.vsSma200, 1, true)} versus their 200-day average` : ""}` +
       `${isNum(extras.rangePos) ? ` and ${(extras.rangePos * 100).toFixed(0)}% of the way up the 52-week range` : ""}.`,
     `- **What the business earns.** Return on equity of ${asPct(pickNum(info, "returnOnEquity"))} on operating margins of ${asPct(pickNum(info, "operatingMargins"))}` +
       `${extras.revCagr !== null && extras.revCagr !== undefined ? `, with revenue compounding at ${asPct(extras.revCagr)} over the reported history` : ""}.`,
-    `- **How it is financed.** ${de !== null ? `Debt to equity of ${ratio(de)}` : "Leverage is unreported"} with a current ratio of ${ratio(pickNum(info, "currentRatio"))} and a net ${co.netDebt >= 0 ? "debt" : "cash"} position of ${money(conv(Math.abs(co.netDebt), fx), sym)}.`,
+    lender
+      ? "- **How it is financed.** Deposits and debt are a lender's raw material, so leverage and net debt are not read here; capital adequacy is in the filings."
+      : `- **How it is financed.** ${de !== null ? `Debt to equity of ${ratio(de)}` : "Leverage is unreported"} with a current ratio of ${ratio(pickNum(info, "currentRatio"))} and a net ${co.netDebt >= 0 ? "debt" : "cash"} position of ${money(conv(Math.abs(co.netDebt), fx), sym)}.`,
     `- **Where to look next.** ${strongest ? `Strongest pillar: **${strongest.name}** (${(strongest.score ?? 0).toFixed(0)}/100). ` : ""}` +
       `${weakest ? `Weakest: **${weakest.name}** (${(weakest.score ?? 0).toFixed(0)}/100) — start there.` : ""}`,
   ].join("\n");
@@ -111,7 +114,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
           {
             label: "Market cap",
             value: money(conv(co.marketCap, fx), sym),
-            sub: `Enterprise value ${money(conv(ev, fx), sym)}`,
+            sub: lender ? "Equity value only for a lender" : `Enterprise value ${money(conv(ev, fx), sym)}`,
             tone: "flat",
             help: "Share price times shares outstanding: the value of the equity alone.",
           },
@@ -131,9 +134,9 @@ export default function ExecutiveDashboard(props: ModuleProps) {
           },
           {
             label: "FCF yield",
-            value: asPct(fcfYield),
-            sub: isBank(co) ? "Not meaningful for a bank" : `FCF ${money(conv(co.baseFcf, fx), sym)}`,
-            tone: toneFor(isNum(fcfYield) ? fcfYield * 100 : null, 5, 2),
+            value: lender ? NA : asPct(fcfYield),
+            sub: lender ? "Not meaningful for a lender" : `FCF ${money(conv(co.baseFcf, fx), sym)}`,
+            tone: lender ? "flat" : toneFor(isNum(fcfYield) ? fcfYield * 100 : null, 5, 2),
             help: "Free cash flow divided by market cap: the cash return at today's price.",
           },
           {
@@ -146,15 +149,15 @@ export default function ExecutiveDashboard(props: ModuleProps) {
           {
             label: "Operating margin",
             value: asPct(pickNum(info, "operatingMargins")),
-            sub: `Gross ${asPct(pickNum(info, "grossMargins"))}`,
+            sub: lender ? "Gross margin does not apply" : `Gross ${asPct(pickNum(info, "grossMargins"))}`,
             tone: toneFor(isNum(info.operatingMargins) ? (info.operatingMargins as number) * 100 : null, 15, 3),
             help: "Profit from core operations as a share of revenue.",
           },
           {
             label: "Net debt / EBITDA",
-            value: ratio(ndEbitda),
-            sub: `Current ratio ${ratio(pickNum(info, "currentRatio"))}`,
-            tone: toneFor(ndEbitda, 2, 4, false),
+            value: lev.display,
+            sub: lender ? "Not meaningful for a lender" : `Current ratio ${ratio(pickNum(info, "currentRatio"))}`,
+            tone: lev.state === "net cash" ? "good" : lev.state === "no earnings" ? "bad" : toneFor(lev.value, 2, 4, false),
             help: "Years of cash earnings needed to repay net debt.",
           },
           {
@@ -173,27 +176,29 @@ export default function ExecutiveDashboard(props: ModuleProps) {
 
       <Tabs tabs={TABS} active={tab} onChange={setTab} />
 
+      {/* Called, not mounted: components declared inside this one would be
+          remounted, and every chart redrawn, on each render. */}
       {tab === "Growth & margins" ? (
-        <GrowthMargins {...props} incD={incD} />
+        growthMargins({ ...props, incD })
       ) : tab === "Valuation" ? (
-        <ValuationTab />
+        valuationTab()
       ) : tab === "Returns" ? (
-        <ReturnsTab {...props} incD={incD} bsD={bsD} />
+        returnsTab({ ...props, incD, bsD })
       ) : tab === "Balance sheet" ? (
-        <BalanceTab {...props} bsD={bsD} />
+        balanceTab({ ...props, bsD })
       ) : tab === "Quality flags" ? (
-        <QualityTab />
+        qualityTab()
       ) : tab === "Dividends" ? (
-        <DividendsTab {...props} cfD={cfD} />
+        dividendsTab({ ...props, cfD })
       ) : (
-        <ProfileTab />
+        profileTab()
       )}
     </>
   );
 
   // --- tabs ------------------------------------------------------------------
 
-  function GrowthMargins({ incD }: ModuleProps & { incD: ReturnType<typeof toDisplay> }) {
+  function growthMargins({ incD }: ModuleProps & { incD: ReturnType<typeof toDisplay> }) {
     if (isEmpty(incD) || !col(incD, "Total Revenue")) {
       return <EmptyState message="No income statement history available for this symbol." />;
     }
@@ -242,7 +247,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
                 mode: "lines+markers",
               }),
             )}
-            layout={{ xaxis: CATEGORY_AXIS, yaxis: { title: "% of revenue", ticksuffix: "%" } }}
+            layout={{ xaxis: CATEGORY_AXIS, yaxis: { title: "% of revenue", ticksuffix: "%" }, showlegend: true }}
             csv={csvFrom(x, marginRows)}
           />
         ) : (
@@ -252,7 +257,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
     );
   }
 
-  function ValuationTab() {
+  function valuationTab() {
     const multiples: Record<string, number> = {};
     const candidates: [string, number | null][] = [
       ["Trailing P/E", pickNum(info, "trailingPE")],
@@ -341,7 +346,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
     );
   }
 
-  function ReturnsTab({ incD, bsD }: ModuleProps & { incD: ReturnType<typeof toDisplay>; bsD: ReturnType<typeof toDisplay> }) {
+  function returnsTab({ incD, bsD }: ModuleProps & { incD: ReturnType<typeof toDisplay>; bsD: ReturnType<typeof toDisplay> }) {
     const rev = last(incD, "Total Revenue");
     const ni = last(incD, "Net Income");
     const ta = last(bsD, "Total Assets");
@@ -395,7 +400,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
     );
   }
 
-  function BalanceTab({ bsD }: ModuleProps & { bsD: ReturnType<typeof toDisplay> }) {
+  function balanceTab({ bsD }: ModuleProps & { bsD: ReturnType<typeof toDisplay> }) {
     if (isEmpty(bsD)) return <EmptyState message="No balance sheet history available." />;
     const x = yearLabels(bsD.periods);
     const equity = col(bsD, "Stockholders Equity");
@@ -465,7 +470,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
     );
   }
 
-  function QualityTab() {
+  function qualityTab() {
     const fTests = extras.fTests ?? [];
     const z = extras.zScore;
     return (
@@ -513,7 +518,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
     );
   }
 
-  function DividendsTab({ cfD }: ModuleProps & { cfD: ReturnType<typeof toDisplay> }) {
+  function dividendsTab({ cfD }: ModuleProps & { cfD: ReturnType<typeof toDisplay> }) {
     const divPaid = Math.abs(last(cfD, "Cash Dividends Paid") ?? 0);
     const buyback = Math.abs(last(cfD, "Repurchase Of Capital Stock") ?? 0);
     const fcfNow = (co.baseFcf ?? 0) * fx;
@@ -631,7 +636,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
     );
   }
 
-  function ProfileTab() {
+  function profileTab() {
     const emp = pickNum(info, "fullTimeEmployees");
     const ipo = pickNum(info, "firstTradeDateEpochUtc");
     const facts: [string, string][] = [

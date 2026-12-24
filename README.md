@@ -11,7 +11,7 @@ voice, no Python runtime.
 ```bash
 npm install
 npm run dev        # http://localhost:3000
-npm run verify     # 154 checks over the analytics engines
+npm run verify     # 178 checks over the analytics engines
 ```
 
 Deploying: import the repository on Vercel and accept the defaults. No API keys
@@ -74,6 +74,10 @@ company universe is bundled with the app:
   plus gross profit), and the page names every line filled or computed.
 * **How many years.** Five for US companies the filing backup covers. Four
   elsewhere, which is what the primary source publishes; the page says so.
+* **Company logos** come from the DuckDuckGo icon service, with Google's favicon
+  service behind it. The server asks for them by the company's web domain, so a
+  reader's browser never calls either; without a usable logo the header shows
+  the company's initials.
 * **Primary sources are linked per market**, with that market's own reporting
   rhythm: SEC EDGAR for the US, HOSE and Vietstock for Vietnam, EDINET for
   Japan, HKEXnews for Hong Kong, and so on.
@@ -109,7 +113,7 @@ scripts/        the verification suite
 
 ## Verification
 
-`npm run verify` runs 154 checks over the analytics engines: the DCF against a
+`npm run verify` runs 178 checks over the analytics engines: the DCF against a
 hand-computed annuity plus Gordon terminal, the reverse DCF against a growth
 rate it must recover, CAPM against its own definition, Altman Z and Piotroski F
 against worked examples, XIRR against a one-year round trip, TWRR against
@@ -120,6 +124,22 @@ filings, currency conversion and trailing twelve month totals.
 
 The expected figures are derived from each model's definition, not captured from
 a previous run, so a change in behaviour fails rather than silently rebaselining.
+
+## Valuation choices
+
+* The DCF discounts cash flow to the firm (free cash flow plus after-tax
+  interest) at WACC, with mid-year discounting and a five-year fade to the
+  terminal rate. Stock-based compensation is deducted unless you switch it off.
+* Beta is held within 0.6 to 2.5. The default stage-1 growth is held to 15% and
+  to no more than 5 points above the multi-year revenue CAGR.
+* The risk-free rate is the US 10-year yield. The cost of equity adds the
+  company's country risk premium over the US from Damodaran's July 2026 table
+  (`lib/analytics/countryPremiums.ts`, refreshed by hand). It does not cover an
+  inflation gap between currencies; adjust the slider for that.
+* Lenders and insurers get a justified price-to-book in place of a DCF.
+* Filings in a currency other than the quote are converted at today's rate, and
+  so are portfolio costs and history, so currency moves are not part of those
+  returns.
 
 ## Data and limitations
 

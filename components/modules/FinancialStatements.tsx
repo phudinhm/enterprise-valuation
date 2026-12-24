@@ -5,7 +5,7 @@
 // item, and a link to the market's primary filing source.
 
 import { useMemo, useState } from "react";
-import { isBank } from "@/lib/analytics/scorecard";
+import { isLender } from "@/lib/analytics/scorecard";
 import { Banner, Section, Caption, EmptyState, Tabs, Segmented, Card, Loading } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import DataTable, { type Column } from "@/components/ui/DataTable";
@@ -192,39 +192,37 @@ export default function FinancialStatements(props: ModuleProps) {
         ) : (
           <div className="stack">
             <div className="stack">
-              <StatementBlock
-                statement={incD}
-                items={
-                  isBank(co)
+              {statementBlock({
+                statement: incD,
+                items: isLender(co) && incD.rows["Net Interest Income"]
                     ? ["Net Interest Income", "Non Interest Income", "Total Revenue"]
-                    : ["Total Revenue", "Cost Of Revenue", "Gross Profit"]
-                }
-                title="Revenue and gross profit"
-                what="What the company sold and what it kept after the direct cost of selling it."
-                base={col(incD, "Total Revenue")}
-                benchKey="income"
-              />
-              <StatementBlock
-                statement={incD}
-                items={["Operating Expense", "Research And Development", "Selling General And Administration", "Operating Income", "EBITDA"]}
-                title="Operating costs and operating profit"
-                what="The overhead layer between gross profit and profit from operations."
-                base={col(incD, "Total Revenue")}
-                benchKey="income"
-              />
-              <StatementBlock
-                statement={incD}
-                items={[
+                    : ["Total Revenue", "Cost Of Revenue", "Gross Profit"],
+                title: "Revenue and gross profit",
+                what: "What the company sold and what it kept after the direct cost of selling it.",
+                base: col(incD, "Total Revenue"),
+                benchKey: "income",
+              })}
+              {statementBlock({
+                statement: incD,
+                items: ["Operating Expense", "Research And Development", "Selling General And Administration", "Operating Income", "EBITDA"],
+                title: "Operating costs and operating profit",
+                what: "The overhead layer between gross profit and profit from operations.",
+                base: col(incD, "Total Revenue"),
+                benchKey: "income",
+              })}
+              {statementBlock({
+                statement: incD,
+                items: [
                   "Net Non Operating Interest Income Expense", "Interest Expense", "Other Income Expense",
                   "Pretax Income", "Tax Provision", "Net Income", "Basic EPS", "Diluted EPS", APPROX_EPS,
-                ]}
-                title="Below the operating line"
-                what="Financing costs, tax, and what finally reaches shareholders."
-                base={col(incD, "Total Revenue")}
-                benchKey="income"
-              />
+                ],
+                title: "Below the operating line",
+                what: "Financing costs, tax, and what finally reaches shareholders.",
+                base: col(incD, "Total Revenue"),
+                benchKey: "income",
+              })}
             </div>
-            <ProfitBridge />
+            {profitBridge()}
           </div>
         )
       ) : tab === "Balance sheet" ? (
@@ -233,40 +231,12 @@ export default function FinancialStatements(props: ModuleProps) {
         ) : (
           <div className="stack">
             <div className="stack">
-              <StatementBlock
-                statement={bsD}
-                items={["Cash And Cash Equivalents", "Other Short Term Investments", "Accounts Receivable", "Inventory", "Current Assets"]}
-                title="Current assets"
-                what="Resources expected to convert to cash within a year."
-                base={col(bsD, "Total Assets")}
-                benchKey="balance"
-              />
-              <StatementBlock
-                statement={bsD}
-                items={["Net PPE", "Goodwill", "Other Intangible Assets", "Total Non Current Assets", "Total Assets"]}
-                title="Non-current assets"
-                what="The long-lived asset base."
-                base={col(bsD, "Total Assets")}
-                benchKey="balance"
-              />
-              <StatementBlock
-                statement={bsD}
-                items={["Accounts Payable", "Current Debt", "Current Liabilities", "Long Term Debt", "Total Non Current Liabilities", "Total Liabilities Net Minority Interest"]}
-                title="Liabilities"
-                what="What is owed, split by when it falls due."
-                base={col(bsD, "Total Assets")}
-                benchKey="balance"
-              />
-              <StatementBlock
-                statement={bsD}
-                items={["Common Stock", "Retained Earnings", "Stockholders Equity"]}
-                title="Equity"
-                what="The shareholders' residual claim."
-                base={col(bsD, "Total Assets")}
-                benchKey="balance"
-              />
+              {statementBlock({ statement: bsD, items: ["Cash And Cash Equivalents", "Other Short Term Investments", "Accounts Receivable", "Inventory", "Current Assets"], title: "Current assets", what: "Resources expected to convert to cash within a year.", base: col(bsD, "Total Assets"), benchKey: "balance" })}
+              {statementBlock({ statement: bsD, items: ["Net PPE", "Goodwill", "Other Intangible Assets", "Total Non Current Assets", "Total Assets"], title: "Non-current assets", what: "The long-lived asset base.", base: col(bsD, "Total Assets"), benchKey: "balance" })}
+              {statementBlock({ statement: bsD, items: ["Accounts Payable", "Current Debt", "Current Liabilities", "Long Term Debt", "Total Non Current Liabilities", "Total Liabilities Net Minority Interest"], title: "Liabilities", what: "What is owed, split by when it falls due.", base: col(bsD, "Total Assets"), benchKey: "balance" })}
+              {statementBlock({ statement: bsD, items: ["Common Stock", "Retained Earnings", "Stockholders Equity"], title: "Equity", what: "The shareholders' residual claim.", base: col(bsD, "Total Assets"), benchKey: "balance" })}
             </div>
-            <BalanceCharts />
+            {balanceCharts()}
           </div>
         )
       ) : tab === "Cash flow" ? (
@@ -274,41 +244,43 @@ export default function FinancialStatements(props: ModuleProps) {
           <EmptyState message="No cash flow statement on this basis." />
         ) : (
           <div className="stack">
-            <StatementBlock
-              statement={cfD}
-              items={["Net Income From Continuing Operations", "Depreciation And Amortization", "Stock Based Compensation", "Change In Working Capital", "Operating Cash Flow"]}
-              title="Operating activities"
-              what="Cash generated by running the business."
-            />
-            <StatementBlock
-              statement={cfD}
-              items={["Capital Expenditure", "Purchase Of Business", "Net Investment Purchase And Sale", "Investing Cash Flow"]}
-              title="Investing activities"
-              what="Cash spent on, or released by, the asset base."
-            />
-            <StatementBlock
-              statement={cfD}
-              items={["Net Issuance Payments Of Debt", "Repurchase Of Capital Stock", "Cash Dividends Paid", "Financing Cash Flow"]}
-              title="Financing activities"
-              what="Cash exchanged with lenders and shareholders."
-            />
-            <StatementBlock
-              statement={cfD}
-              items={["Free Cash Flow", "End Cash Position"]}
-              title="Summary"
-              what="The bottom line of the cash statement."
-            />
+            {statementBlock({
+              statement: cfD,
+              items: ["Net Income From Continuing Operations", "Depreciation And Amortization", "Stock Based Compensation", "Change In Working Capital", "Operating Cash Flow"],
+              title: "Operating activities",
+              what: "Cash generated by running the business.",
+            })}
+            {statementBlock({
+              statement: cfD,
+              items: ["Capital Expenditure", "Purchase Of Business", "Net Investment Purchase And Sale", "Investing Cash Flow"],
+              title: "Investing activities",
+              what: "Cash spent on, or released by, the asset base.",
+            })}
+            {statementBlock({
+              statement: cfD,
+              items: ["Net Issuance Payments Of Debt", "Repurchase Of Capital Stock", "Cash Dividends Paid", "Financing Cash Flow"],
+              title: "Financing activities",
+              what: "Cash exchanged with lenders and shareholders.",
+            })}
+            {statementBlock({
+              statement: cfD,
+              items: ["Free Cash Flow", "End Cash Position"],
+              title: "Summary",
+              what: "The bottom line of the cash statement.",
+            })}
           </div>
         )
       ) : (
-        <LineByLine />
+        lineByLine()
       )}
     </>
   );
 
   // --- one grouped block of a statement, in the selected view ---------------
+  // These are called rather than mounted: declared inside the module, they would
+  // otherwise be remounted, and their charts redrawn, on every render.
 
-  function StatementBlock({
+  function statementBlock({
     statement, items, title, what, base, benchKey,
   }: {
     statement: Statement;
@@ -431,7 +403,7 @@ export default function FinancialStatements(props: ModuleProps) {
 
   // --- income statement bridge ----------------------------------------------
 
-  function ProfitBridge() {
+  function profitBridge() {
     const labels = yearLabels(incD.periods, basis);
     // The basis can change underneath a chosen period, so the index is bounded.
     const index = Math.min(bridgeIndex ?? incD.periods.length - 1, incD.periods.length - 1);
@@ -505,7 +477,7 @@ export default function FinancialStatements(props: ModuleProps) {
 
   // --- balance sheet side charts --------------------------------------------
 
-  function BalanceCharts() {
+  function balanceCharts() {
     // Rendered full width beneath the tables, so both charts get real room.
     const latest = latestRow(bsD);
     const ca = latest["Current Assets"];
@@ -564,7 +536,7 @@ export default function FinancialStatements(props: ModuleProps) {
 
   // --- line by line ----------------------------------------------------------
 
-  function LineByLine() {
+  function lineByLine() {
     const info = co.info;
     const costNote = SECTOR_COST_NOTES[co.sector];
     const summary = ((info.longBusinessSummary as string) || "").trim();
@@ -609,42 +581,42 @@ export default function FinancialStatements(props: ModuleProps) {
         <Tabs tabs={LINE_GROUPS} active={lineGroup} onChange={setLineGroup} />
 
         {lineGroup === LINE_GROUPS[0] ? (
-          <LineCards
-            statement={incD}
-            names={[
+          lineCards({
+            statement: incD,
+            names: [
               "Total Revenue", "Cost Of Revenue", "Gross Profit", "Operating Expense",
               "Research And Development", "Selling General And Administration", "Operating Income",
               "EBITDA", "Interest Expense", "Pretax Income", "Tax Provision", "Net Income",
               "Basic EPS", "Diluted EPS", APPROX_EPS,
-            ]}
-            base={col(incD, "Total Revenue")}
-            benchKey="income"
-            shareLabel="revenue"
-          />
+            ],
+            base: col(incD, "Total Revenue"),
+            benchKey: "income",
+            shareLabel: "revenue",
+          })
         ) : lineGroup === LINE_GROUPS[1] ? (
-          <LineCards
-            statement={bsD}
-            names={[
+          lineCards({
+            statement: bsD,
+            names: [
               "Cash And Cash Equivalents", "Accounts Receivable", "Inventory", "Current Assets",
               "Net PPE", "Goodwill", "Total Assets", "Accounts Payable", "Current Debt",
               "Current Liabilities", "Long Term Debt", "Total Liabilities Net Minority Interest",
               "Retained Earnings", "Stockholders Equity",
-            ]}
-            base={col(bsD, "Total Assets")}
-            benchKey="balance"
-            shareLabel="total assets"
-          />
+            ],
+            base: col(bsD, "Total Assets"),
+            benchKey: "balance",
+            shareLabel: "total assets",
+          })
         ) : (
-          <LineCards
-            statement={cfD}
-            names={[
+          lineCards({
+            statement: cfD,
+            names: [
               "Operating Cash Flow", "Depreciation And Amortization", "Stock Based Compensation",
               "Change In Working Capital", "Capital Expenditure", "Free Cash Flow",
               "Cash Dividends Paid", "Repurchase Of Capital Stock", "Net Issuance Payments Of Debt",
-            ]}
-            base={col(incD, "Total Revenue")}
-            shareLabel="revenue"
-          />
+            ],
+            base: col(incD, "Total Revenue"),
+            shareLabel: "revenue",
+          })
         )}
       </>
     );
@@ -652,7 +624,7 @@ export default function FinancialStatements(props: ModuleProps) {
 
   /** One explanatory card per reported line, with this company's figure beside
    *  the industry median for the same line. */
-  function LineCards({
+  function lineCards({
     statement, names, base, benchKey, shareLabel,
   }: {
     statement: Statement;

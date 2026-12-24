@@ -29,6 +29,8 @@ let session: Session | null = null;
 let inFlight: Promise<Session | null> | null = null;
 
 const SESSION_TTL_MS = 30 * 60 * 1000;
+const RETRY_AFTER_FAILURE_MS = 60 * 1000;
+let failedAt = 0;
 
 /** Hosts that hand out the A1/A3 cookies the crumb endpoint checks. The first
  *  is the one `yfinance` uses; it answers 404 but still sets the cookie. It is
@@ -67,6 +69,7 @@ async function negotiate(): Promise<Session | null> {
   for (const seedUrl of COOKIE_SEEDS) {
     try {
       const seed = await fetch(seedUrl, {
+        signal: AbortSignal.timeout(5000),
         headers: { "User-Agent": UA, Accept: "text/html,*/*" },
         cache: "no-store",
         redirect: "follow",
@@ -103,9 +106,11 @@ async function negotiate(): Promise<Session | null> {
 
 async function getSession(force = false): Promise<Session | null> {
   if (!force && session && Date.now() - session.obtainedAt < SESSION_TTL_MS) return session;
+  if (Date.now() - failedAt < RETRY_AFTER_FAILURE_MS) return null;
   if (!inFlight) {
     inFlight = negotiate().then((s) => {
       session = s;
+      failedAt = s ? 0 : Date.now();
       inFlight = null;
       return s;
     });
@@ -164,6 +169,8 @@ function toIsoMinute(ts: number): string {
 export interface ChartData {
   bars: PriceBar[];
   meta: Record<string, unknown>;
+  /** Every dividend in the range, whatever the bar interval. */
+  dividends?: { date: string; amount: number }[];
   splits?: { date: string; ratio: number }[];
 }
 
@@ -182,6 +189,13 @@ export async function fetchChart(
     includePrePost: "false",
     events: "div,split",
   });
+  // With range=max the source answers in quarterly bars whatever interval is
+  // asked for. Explicit start and end dates get the daily history.
+  if (range === "max" && interval === "1d") {
+    params.delete("range");
+    params.set("period1", "-2208988800");
+    params.set("period2", String(Math.floor(Date.now() / 86400000 + 1) * 86400));
+  }
   const url = `${QUERY1}/v8/finance/chart/${encodeURIComponent(ticker)}?${params}`;
   const data = await retry(() => getJson<ChartResponse>(url, { revalidate }));
   const result = data.chart?.result?.[0];
@@ -222,7 +236,10 @@ export async function fetchChart(
     });
   });
 
-  return { bars, meta, splits };
+  const paid = Object.entries(dividends)
+    .map(([date, amount]) => ({ date, amount }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { bars, meta, splits, dividends: paid };
 }
 
 /** The lightweight quote fields the chart endpoint carries in its metadata.

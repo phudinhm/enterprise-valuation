@@ -16,6 +16,26 @@ export function scale(v: Num, lo: number, hi: number): number | null {
   return clamp(((v - lo) / (hi - lo)) * 100, 0, 100);
 }
 
+/** Banks, insurers and other balance-sheet lenders. Debt is their raw material,
+ *  so EV multiples, leverage ratios, Altman Z and a cash flow DCF all mislead.
+ *  Payment networks and data businesses in the same sector are not caught. */
+export function isLender(co: Company): boolean {
+  // The industry label alone settles it for a bank: the sector can be missing.
+  if (/bank/i.test(co.industry)) return true;
+  if (co.sector !== "Financial Services") return false;
+  return /^(banks|insurance(?! brokers)|capital markets|mortgage finance)/i.test(co.industry) ||
+    !isNum(pickNum(co.info, "ebitda"));
+}
+
+/** Net debt over EBITDA, with the two cases a bare ratio gets backwards: a loss
+ *  maker with debt is not "negative leverage", and neither is net cash. */
+export function leverage(netDebt: Num, ebitda: Num): { value: number | null; display: string; state: "net cash" | "no earnings" | "ratio" | "na" } {
+  if (!isNum(netDebt) || !isNum(ebitda)) return { value: null, display: NA, state: "na" };
+  if (ebitda > 0) return { value: netDebt / ebitda, display: ratio(netDebt / ebitda), state: "ratio" };
+  if (netDebt <= 0) return { value: null, display: "net cash", state: "net cash" };
+  return { value: null, display: "no EBITDA", state: "no earnings" };
+}
+
 export interface Driver {
   label: string;
   display: string;
@@ -65,11 +85,6 @@ export interface Extras {
   vsSma200?: number | null;
 }
 
-/** Banks fund themselves with the things other companies call debt, so free cash flow, EBITDA and liquidity ratios do not describe them. */
-export function isBank(co: Pick<Company, "industry">): boolean {
-  return /\bbank/i.test(co.industry);
-}
-
 /** Derived inputs shared by the scorecard, the quality checklist and the
  *  executive summary. */
 export function computeExtras(co: Company): Extras {
@@ -89,7 +104,7 @@ export function computeExtras(co: Company): Extras {
   const ocf = last(cf, "Operating Cash Flow");
   // A bank's operating cash flow is mostly deposits and trading balances moving
   // in and out, so the cash-based tests say nothing about its earnings.
-  const bank = isBank(co);
+  const bank = isLender(co);
   if (!bank) {
     e.cashConversion = isNum(ni) && ni > 0 ? safeDiv(ocf, ni) : null;
     const ta = last(bs, "Total Assets");
@@ -165,7 +180,7 @@ export interface Scorecard {
  *  it turns negative and would score as if the company were debt-free. */
 export function leverageMultiple(co: Company): number | null {
   const ebitda = pickNum(co.info, "ebitda");
-  return !isBank(co) && isNum(ebitda) && ebitda > 0 ? co.netDebt / ebitda : null;
+  return !isLender(co) && isNum(ebitda) && ebitda > 0 ? co.netDebt / ebitda : null;
 }
 
 /** A transparent composite: five weighted pillars, each an average of the
@@ -177,12 +192,22 @@ export function buildScorecard(co: Company, extras: Extras): Scorecard {
   const n = (k: string) => pickNum(i, k);
   const asPercentPoints = (v: Num) => (isNum(v) ? v * 100 : null);
 
-  const bank = isBank(co);
-  const fcfYield = bank ? null : safeDiv(co.baseFcf, co.marketCap);
-  const netDebtMultiple = leverageMultiple(co);
-  const evEbitda = bank ? null : n("enterpriseToEbitda");
+  const lender = isLender(co);
+  const fcfYield = lender ? null : safeDiv(co.baseFcf, co.marketCap);
   const pe = n("trailingPE");
   const peg = pickNum(i, "pegRatio", "trailingPegRatio");
+
+  const ebitda = n("ebitda");
+  const evEbitda = lender ? null : n("enterpriseToEbitda");
+  // A negative multiple is cheap only when it is the enterprise value that is
+  // negative; when EBITDA is negative it is the opposite.
+  const evScore = isNum(evEbitda) && evEbitda <= 0 ? ((ebitda ?? 0) > 0 ? 100 : 10) : scale(evEbitda, 25, 6);
+  // Negative equity gives a negative ratio, the weakest reading rather than the best.
+  const de = lender ? null : deAsRatio(n("debtToEquity"));
+  const deScore = isNum(de) && de < 0 ? 0 : scale(de, 2.5, 0.2);
+  const lev = lender ? leverage(null, null) : leverage(co.netDebt, ebitda);
+  const levScore = lev.state === "net cash" ? 100 : lev.state === "no earnings" ? 0 : scale(lev.value, 4.0, 0.0);
+  const currentRatio = lender ? null : n("currentRatio");
 
   const pillars: Pillar[] = [
     pillar("Valuation", 0.25, [
@@ -195,7 +220,7 @@ export function buildScorecard(co: Company, extras: Extras): Scorecard {
         score: isNum(pe) ? (pe > 0 ? scale(pe, 45, 10) : 10) : null,
       },
       { label: "PEG", display: ratio(peg), score: isNum(peg) && peg > 0 ? scale(peg, 3.0, 0.8) : null },
-      { label: "EV/EBITDA", display: ratio(evEbitda), score: isNum(evEbitda) ? (evEbitda > 0 ? scale(evEbitda, 25, 6) : 10) : null },
+      { label: "EV/EBITDA", display: ratio(evEbitda), score: evScore },
     ]),
     pillar("Profitability", 0.2, [
       { label: "Return on equity", display: asPct(n("returnOnEquity")), score: scale(asPercentPoints(n("returnOnEquity")), 0, 25) },
@@ -204,20 +229,16 @@ export function buildScorecard(co: Company, extras: Extras): Scorecard {
       { label: "Net margin", display: asPct(n("profitMargins")), score: scale(asPercentPoints(n("profitMargins")), 0, 20) },
     ]),
     pillar("Financial health", 0.2, [
-      { label: "Current ratio", display: ratio(n("currentRatio")), score: scale(n("currentRatio"), 0.8, 2.5) },
-      { label: "Debt / equity", display: ratio(deAsRatio(n("debtToEquity"))), score: scale(deAsRatio(n("debtToEquity")), 2.5, 0.2) },
-      {
-        label: "Net debt / EBITDA",
-        display: ratio(netDebtMultiple),
-        score: scale(netDebtMultiple, 4.0, 0.0),
-      },
+      { label: "Current ratio", display: ratio(currentRatio), score: scale(currentRatio, 0.8, 2.5) },
+      { label: "Debt / equity", display: ratio(de), score: deScore },
+      { label: "Net debt / EBITDA", display: lev.display, score: levScore },
       { label: "Altman Z", display: ratio(extras.zScore, 2, ""), score: scale(extras.zScore, 1.1, 3.5) },
       { label: "Interest cover", display: ratio(extras.interestCover), score: scale(extras.interestCover, 1.0, 12.0) },
     ]),
     pillar("Growth", 0.2, [
       { label: "Revenue CAGR", display: asPct(extras.revCagr), score: scale(asPercentPoints(extras.revCagr), 0, 20) },
       { label: "Earnings growth", display: asPct(n("earningsGrowth")), score: scale(asPercentPoints(n("earningsGrowth")), -10, 25) },
-      { label: "FCF CAGR", display: asPct(bank ? null : extras.fcfCagr), score: bank ? null : scale(asPercentPoints(extras.fcfCagr), -5, 15) },
+      { label: "FCF CAGR", display: asPct(lender ? null : extras.fcfCagr), score: lender ? null : scale(asPercentPoints(extras.fcfCagr), -5, 15) },
     ]),
     pillar("Momentum & quality", 0.15, [
       {
@@ -280,11 +301,12 @@ export function qualityFlags(co: Company, extras: Extras): QualityFlag[] {
     return v <= pass ? "pass" : v <= warn ? "warn" : "fail";
   };
 
-  const cc = extras.cashConversion;
+  const lender = isLender(co);
+  const cc = lender ? null : extras.cashConversion;
   add("Cash conversion", band(cc, 1, 0.8), ratio(cc),
     "Operating cash flow versus net income. Below 1.0 for several years suggests profit is not turning into cash.");
 
-  const acc = extras.accruals;
+  const acc = lender ? null : extras.accruals;
   add("Accruals ratio", band(acc, 0.05, 0.1, false), asPct(acc),
     "(Net income minus operating cash flow) over total assets. High accruals often precede earnings disappointments.");
 
@@ -302,12 +324,15 @@ export function qualityFlags(co: Company, extras: Extras): QualityFlag[] {
     "Operating profit over interest expense. Below about 2x leaves little room if earnings fall." +
       (extras.interestCoverPeriod ? ` Interest was last disclosed separately for the year to ${fmtDate(extras.interestCoverPeriod)}.` : ""));
 
-  const nde = leverageMultiple(co);
-  add("Net debt / EBITDA", band(nde, 2, 3.5, false), ratio(nde),
+  const lev = lender ? leverage(null, null) : leverage(co.netDebt, pickNum(co.info, "ebitda"));
+  const levState: FlagState =
+    lev.state === "net cash" ? "pass" : lev.state === "no earnings" ? "fail" : band(lev.value, 2, 3.5, false);
+  add("Net debt / EBITDA", levState, lev.display,
     "Leverage relative to cash earnings. Above roughly 3.5x is where refinancing risk starts to matter.");
 
-  const fcf = isBank(co) ? null : co.baseFcf;
-  add("Free cash flow", !isNum(fcf) ? "na" : fcf > 0 ? "pass" : "fail", formatNum(fcf),
+  const fcf = lender ? null : co.baseFcf;
+  add("Free cash flow", !isNum(fcf) ? "na" : fcf > 0 ? "pass" : "fail",
+    isNum(fcf) ? `${formatNum(fcf)} ${co.currency}` : NA,
     "Cash left after capital spending. Negative FCF means growth is currently funded by debt or share issuance.");
 
   const rr = extras.receivableGap;

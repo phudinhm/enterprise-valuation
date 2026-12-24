@@ -76,7 +76,9 @@ export function bars(
 export function secondaryAxisLayout(leftTitle: string, rightTitle: string): PlotLayout {
   return {
     yaxis: { title: leftTitle },
-    yaxis2: { title: rightTitle, overlaying: "y", side: "right", showgrid: false },
+    // plotly 4 aligns overlaid ticks to the left axis by default, which gives labels
+    // like 90.8B and 99.6B. "auto" keeps round numbers.
+    yaxis2: { title: rightTitle, overlaying: "y", side: "right", showgrid: false, tickmode: "auto" },
     margin: { l: 70, r: 70, t: 30, b: 44 },
   };
 }

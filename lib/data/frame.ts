@@ -173,6 +173,11 @@ export function hasFullYear(s: Statement | null | undefined): boolean {
 
 const AVERAGED_ITEMS = new Set(["Basic Average Shares", "Diluted Average Shares", "Tax Rate For Calcs"]);
 
+/** Cash balances are levels, not flows: a trailing year ends with the latest
+ *  quarter's closing cash and opens with the first quarter's opening cash. */
+const LATEST_ITEMS = new Set(["End Cash Position"]);
+const FIRST_ITEMS = new Set(["Beginning Cash Position"]);
+
 /** Trailing-twelve-month flow statement: the last four reported quarters
  *  summed, stamped with the latest quarter end. Share counts and rates are
  *  averaged, because four quarters of the same shares are not four times the
@@ -182,6 +187,10 @@ export function ttmFromQuarters(s: Statement | null | undefined): Statement {
   if (!s || !hasFullYear(s)) return EMPTY_STATEMENT;
   const rows: Record<string, (number | null)[]> = {};
   for (const [name, series] of Object.entries(s.rows)) {
+    if (LATEST_ITEMS.has(name) || FIRST_ITEMS.has(name)) {
+      rows[name] = [series.slice(-4)[LATEST_ITEMS.has(name) ? 3 : 0] ?? null];
+      continue;
+    }
     const window = series.slice(-4).filter(isNum) as number[];
     if (window.length < 4) {
       rows[name] = [null];

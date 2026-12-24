@@ -9,7 +9,7 @@ import Figure from "@/components/ui/Figure";
 import { bars, line, waterfall, CATEGORY_AXIS, csvFrom } from "@/components/modules/shared";
 import { alignTo, col, isEmpty, last, toDisplay, yearLabels } from "@/lib/data/frame";
 import { asPct, isNum, money, pickNum, price as fmtPrice, ratio, safeDiv, toneFor } from "@/lib/format";
-import { isBank, leverageMultiple } from "@/lib/analytics/scorecard";
+import { isLender, leverageMultiple } from "@/lib/analytics/scorecard";
 import type { ModuleProps } from "@/components/modules/types";
 
 export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: ModuleProps) {
@@ -56,7 +56,7 @@ export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: Mod
         sub="Accounting profit is an opinion; cash is a fact. This section tests how much of one becomes the other."
       />
 
-      {isBank(co) ? <BankWarning /> : null}
+      {isLender(co) ? <BankWarning /> : null}
 
       <KpiGrid
         id="cashflow-headline"
@@ -219,8 +219,8 @@ export default function CashFlowQuality({ co, fx, sym, theme, explainOpen }: Mod
 function BankWarning() {
   return (
     <Banner tone="warn">
-      This is a bank. Its operating cash flow is mostly customer deposits and trading balances moving in and
-      out, so free cash flow, cash conversion and enterprise value below do not describe its earnings. Net
+      This is a bank or insurer. Its operating cash flow is mostly deposits, premiums and trading balances
+      moving in and out, so free cash flow, cash conversion and enterprise value below do not describe its earnings. Net
       interest margin, return on equity and price to book are the measures to use.
     </Banner>
   );

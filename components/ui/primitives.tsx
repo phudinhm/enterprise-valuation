@@ -158,7 +158,7 @@ export function ScoreBars({
           <div className="score-row" key={p.name}>
             <div className="score-name">{p.name}</div>
             <div className="score-track">
-              <div className="score-fill" style={{ width: `${Math.max(value, 1)}%`, background: colour }} />
+              <div className="score-fill" style={{ width: p.score === null ? 0 : `${Math.max(value, 1)}%`, background: colour }} />
             </div>
             <div className="score-val">{p.score === null ? "—" : value.toFixed(0)}</div>
           </div>

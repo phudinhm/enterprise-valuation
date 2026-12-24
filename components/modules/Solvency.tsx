@@ -10,6 +10,7 @@ import DataTable from "@/components/ui/DataTable";
 import { bars } from "@/components/modules/shared";
 import { isEmpty, last, lastPair, latestRow, rowAt, toDisplay } from "@/lib/data/frame";
 import { asPct, fmtDate, isNum, money, pickNum, ratio, safeDiv, toneFor } from "@/lib/format";
+import { isLender } from "@/lib/analytics/scorecard";
 import type { ModuleProps } from "@/components/modules/types";
 
 interface Scenario {
@@ -80,6 +81,10 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
         sub="Leverage only matters when refinancing or earnings turn against you. This section sizes both."
       />
 
+      {isLender(co) ? (
+        <Note record={false} tone="warn" text="Leverage and interest cover are built for industrial companies. A bank or insurer is judged on regulatory capital, which this data source does not carry." />
+      ) : null}
+
       <KpiGrid
         id="solvency"
         minWidth={200}
@@ -87,7 +92,7 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
           {
             label: "Total debt",
             value: money(totalDebt, sym),
-            sub: `Cash ${money(cash, sym)} · net debt ${money(netDebt, sym)}`,
+            sub: `Annual balance sheet · cash ${money(cash, sym)} · net debt ${money(netDebt, sym)}`,
             tone: "flat",
           },
           {
@@ -214,7 +219,7 @@ export default function Solvency({ co, fx, sym, theme, explainOpen }: ModuleProp
 
             <DataTable
               title="Stress scenarios"
-              what="Each row repriced the whole debt stack, holding operating profit constant."
+              what="Each row reprices the whole debt stack, holding operating profit constant."
               columns={[
                 { key: "bump", header: "Rate increase", render: (s: Scenario) => `+${Math.round(s.bump)}bp`, align: "left" },
                 { key: "interest", header: "Interest expense", render: (s: Scenario) => money(s.interest, sym) },

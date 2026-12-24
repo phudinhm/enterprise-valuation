@@ -61,7 +61,7 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
     const series: Record<string, (number | null)[]> = {};
     for (const row of top) {
       const closes = closesData.series[row.ticker];
-      if (!closes) continue;
+      if (!closes || !row.shares) continue;
       series[row.ticker] = closes.map((v) => (isNum(v) ? v * row.shares * row.fx : null));
     }
     return { dates: closesData.dates, series };
@@ -206,6 +206,7 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
                     ],
                     colorscale: badToGood(theme),
                     cmid: 10,
+                    cornerradius: 6,
                   },
                   textinfo: "label+percent root",
                   hovertemplate: "%{label}<br>%{value:,.0f}<extra></extra>",
@@ -233,7 +234,7 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
 
           <DataTable
             title="Ranking detail"
-            what={`All figures converted to ${targetCurrency}; revenue is the latest reported annual figure.`}
+            what={`All figures converted to ${targetCurrency}; revenue covers the trailing twelve months.`}
             columns={[
               { key: "rank", header: "Rank", render: (r: LeaderRow) => String(top.indexOf(r) + 1), align: "left" },
               { key: "ticker", header: "Ticker", render: (r: LeaderRow) => r.ticker, align: "left" },

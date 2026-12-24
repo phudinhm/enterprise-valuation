@@ -74,7 +74,11 @@ export default function TechnicalAnalysis({
   const atr = lastOf(enriched.atr);
   const sma50 = lastOf(enriched.sma50);
   const sma200 = lastOf(enriched.sma200);
-  const volRatio = safeDiv(lastOf(enriched.bars.map((b) => b.volume)), lastOf(enriched.volSma20));
+  // Today's bar is still filling while the market is open, so its volume would
+  // read as unusually light. Compare the last completed session instead.
+  const lastBar = enriched.bars.length - 1;
+  const volAt = enriched.bars[lastBar]?.date.slice(0, 10) === new Date().toISOString().slice(0, 10) ? lastBar - 1 : lastBar;
+  const volRatio = safeDiv(enriched.bars[volAt]?.volume ?? null, enriched.volSma20[volAt] ?? null);
 
   const rows = 1 + panels.length;
   const chartHeight = 240 + 190 * rows;
@@ -206,7 +210,7 @@ export default function TechnicalAnalysis({
           {
             label: "Volume vs 20-day",
             value: ratio(volRatio),
-            sub: "Above 1.0x means heavier than usual participation",
+            sub: "Last full session; above 1.0x is heavier than usual",
             tone: "flat",
           },
         ]}

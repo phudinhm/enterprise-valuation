@@ -275,7 +275,9 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     settle(fetchStatements(symbol, true), EMPTY_STATEMENTS, notes, "statements (quarterly)"),
     settle(fetchSecFacts(symbol), null, notes, "SEC company facts"),
     settle(
-      fetchChart(symbol, "5y", "1d", 3600),
+      // Monthly bars: only the dividend and split events are read, so daily bars
+      // would be twenty times the payload for nothing.
+      fetchChart(symbol, "5y", "1mo", 3600),
       { bars: [], meta: {} } as Awaited<ReturnType<typeof fetchChart>>,
       notes,
       "dividend history",
@@ -286,6 +288,7 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
   const fast = metaToFastInfo(chart.meta);
   const derived = new Set<string>();
   let merged: Info = { ...rawInfo };
+  const closes = chart.bars.map((b) => b.close).filter(isNum) as number[];
 
   const splits = dividendChart.splits ?? [];
   const annualDone = finishStatements(rawAnnual, facts, false, splits);
@@ -344,16 +347,13 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
 
   // Price without touching the rebuilt snapshot, so the rebuild below can use
   // it without recursing into the thing it is building.
-  let price = pickNum(merged, "currentPrice", "regularMarketPrice", "previousClose");
-  if (!isNum(price)) {
-    const closes = chart.bars.map((b) => b.close).filter(isNum) as number[];
-    price = closes.length ? closes[closes.length - 1] : null;
-  }
+  let price = pickNum(merged, "currentPrice", "regularMarketPrice");
+  if (!isNum(price)) price = closes.length ? closes[closes.length - 1] : pickNum(merged, "previousClose");
   if (!isNum(price)) {
     const backup = await settle(stooqWindow(symbol, "1mo"), [] as PriceBar[], notes, "Stooq price");
-    const closes = backup.map((b) => b.close).filter(isNum) as number[];
-    if (closes.length) {
-      price = closes[closes.length - 1];
+    const stooqCloses = backup.map((b) => b.close).filter(isNum) as number[];
+    if (stooqCloses.length) {
+      price = stooqCloses[stooqCloses.length - 1];
       notes.source("price", "Stooq");
     }
   }
@@ -408,7 +408,7 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
   const company: Company = {
     ticker: symbol,
     name: (merged.longName as string) || (merged.shortName as string) || symbol,
-    currency: (merged.currency as string) || "USD",
+    currency: quoteCurrency,
     sector: (merged.sector as string) || "—",
     industry: (merged.industry as string) || "—",
     exchange: (merged.exchange as string) || "—",
@@ -427,9 +427,7 @@ export async function loadCompany(ticker: string): Promise<LoadCompanyResult> {
     netDebt,
     baseFcf,
     normalisedFcf: normalisedFreeCashFlow(annual.cf, baseFcf),
-    dividendHistory: dividendChart.bars
-      .filter((b) => isNum(b.dividend) && (b.dividend as number) > 0)
-      .map((b) => ({ date: b.date, amount: b.dividend as number })),
+    dividendHistory: (dividendChart.dividends ?? []).filter((d) => d.amount > 0),
     sources: notes.sources,
     errors: notes.list(),
     riskFreeRate: riskFree.rate,

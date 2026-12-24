@@ -10,5 +10,5 @@ export async function GET(request: Request) {
   const range = params.get("range") || "1y";
   const interval = params.get("interval") || "1d";
   const data = await loadBatchCloses(tickers, range, interval, params.get("raw") === "1");
-  return json(data, 900);
+  return json(data, data.dates.length ? 900 : 0);
 }

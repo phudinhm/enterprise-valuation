@@ -52,8 +52,11 @@ export default function Dilution({ co, fx, sym, theme, explainOpen }: ModuleProp
   const shares = co.shares;
 
   const adjFcf = isNum(fcf) && isNum(sbc) ? fcf - sbc : null;
-  const fcfPs = safeDiv(fcf, shares);
-  const adjFcfPs = safeDiv(adjFcf, shares);
+  // Per-share values use the quoted share count: for a depositary receipt the
+  // filed count is in ordinary shares, a different unit from the price.
+  const perShareBase = co.shares ?? shares;
+  const fcfPs = safeDiv(fcf, perShareBase);
+  const adjFcfPs = safeDiv(adjFcf, perShareBase);
   const priceNow = (co.price ?? 0) * fx;
 
   // Reported free cash flow beside the same figure with stock compensation

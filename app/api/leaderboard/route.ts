@@ -10,5 +10,5 @@ export async function GET(request: Request) {
   const currency = (params.get("currency") || "USD").slice(0, 6);
   const asOf = (params.get("asOf") || new Date().toISOString()).slice(0, 10);
   const rows = await loadLeaderboard(tickers, currency, asOf);
-  return json({ rows }, 300);
+  return json({ rows }, rows.length ? 300 : 0);
 }

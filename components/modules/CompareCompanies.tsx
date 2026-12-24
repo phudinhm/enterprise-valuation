@@ -123,7 +123,7 @@ export default function CompareCompanies({
     { key: "fpe", header: "Fwd P/E", render: (r) => ratio(r.forwardPe, 1) },
     { key: "pb", header: "P/B", render: (r) => ratio(r.pb) },
     { key: "eve", header: "EV/EBITDA", render: (r) => ratio(r.evEbitda, 1) },
-    { key: "fcfy", header: "FCF Yield", render: (r) => pct(r.fcfYield) },
+    { key: "fcfy", header: "Levered FCF yield", render: (r) => pct(r.fcfYield) },
     { key: "opm", header: "Op Margin", render: (r) => pct(r.opMargin) },
     { key: "roe", header: "ROE", render: (r) => pct(r.roe) },
     { key: "growth", header: "Revenue Growth", render: (r) => pct(r.revenueGrowth, 1, true) },

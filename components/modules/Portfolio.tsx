@@ -82,8 +82,9 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
     }
   }, [holdings]);
 
-  const valid = holdings.filter((h) => h.ticker.trim() && h.shares > 0);
-  const tickers = [...new Set(valid.map((h) => h.ticker.toUpperCase()))];
+  // Memoised so that moving a slider does not rebuild the price history.
+  const valid = useMemo(() => holdings.filter((h) => h.ticker.trim() && h.shares > 0), [holdings]);
+  const tickers = useMemo(() => [...new Set(valid.map((h) => h.ticker.toUpperCase()))], [valid]);
 
   const { data: quotes, loading } = useApi<{ rows: PeerRow[] }>(
     tickers.length ? `/api/comparables?tickers=${tickers.join(",")}&currency=${encodeURIComponent(targetCurrency)}` : null,
@@ -194,6 +195,10 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
   }, [history]);
 
   const investedTotal = history ? history.flowsCash.reduce((a, b) => a + b, 0) : 0;
+  const marketAtEntry = history ? history.flowsMarket.reduce((a, b) => a + b, 0) : 0;
+  // How far the costs entered sit from the closing prices on the purchase dates.
+  // A wide gap drives the money-weighted return, and it has nothing to do with timing.
+  const costGap = marketAtEntry > 0 ? investedTotal / marketAtEntry - 1 : 0;
 
   // --- allocation against target ---------------------------------------------
   const actualByCategory = PORTFOLIO_CATEGORIES.map((cat) => ({
@@ -600,13 +605,15 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
                 text={[
                   `The holdings returned **${asPct(tw)}** time-weighted over this window, while the money actually invested earned **${asPct(mw)}** annualised.`,
                   "",
-                  `- **The difference is timing.** ${
-                    tw !== null && mw !== null && tw - mw > 0.005
-                      ? "The money-weighted figure trails the time-weighted one, which means larger contributions went in before weaker stretches."
-                      : tw !== null && mw !== null && tw - mw < -0.005
-                        ? "The money-weighted figure leads, which means contributions happened to land before stronger stretches."
-                        : "The two are close, which means contribution timing has had little effect either way."
-                  }`,
+                  Math.abs(costGap) > 0.1
+                    ? `- **The gap is mostly the price paid.** The costs entered are ${asPct(Math.abs(costGap))} ${costGap < 0 ? "below" : "above"} the closing prices on the purchase dates, so the money-weighted figure reflects entry price rather than timing. Check the cost and date entries before relying on it.`
+                    : `- **The difference is timing.** ${
+                        tw !== null && mw !== null && (twAnnual ?? 0) - mw > 0.005
+                          ? "The money-weighted figure trails the time-weighted one, which means larger contributions went in before weaker stretches."
+                          : tw !== null && mw !== null && (twAnnual ?? 0) - mw < -0.005
+                            ? "The money-weighted figure leads, which means contributions happened to land before stronger stretches."
+                            : "The two are close, which means contribution timing has had little effect either way."
+                      }`,
                   "- **Compare the right one.** Time-weighted is the fair comparison against an index, because an index has no contributions. Money-weighted is the honest answer to \"how did I do\".",
                   `- ${
                     benchReturn !== null
@@ -622,7 +629,7 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
             title="What the portfolio owns, fundamentally"
             sub="Valuation and quality for every holding, so the portfolio can be judged as a collection of businesses rather than a list of tickers."
           />
-          <FundamentalsTable />
+          {fundamentalsTable()}
         </>
       )}
     </>
@@ -634,7 +641,7 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
     return series.map((v) => (isNum(v) ? (v / first) * 100 : null));
   }
 
-  function FundamentalsTable() {
+  function fundamentalsTable() {
     const rows = quotes?.rows ?? [];
     if (!rows.length) return <Caption>No fundamentals came back for these holdings.</Caption>;
 
@@ -669,7 +676,7 @@ export default function Portfolio({ targetCurrency, sym, theme, explainOpen }: M
             { key: "pe", header: "P/E", render: (r: PeerRow) => ratio(r.pe, 1) },
             { key: "fpe", header: "Fwd P/E", render: (r: PeerRow) => ratio(r.forwardPe, 1) },
             { key: "eve", header: "EV/EBITDA", render: (r: PeerRow) => ratio(r.evEbitda, 1) },
-            { key: "fcfy", header: "FCF Yield", render: (r: PeerRow) => pct(r.fcfYield) },
+            { key: "fcfy", header: "Levered FCF yield", render: (r: PeerRow) => pct(r.fcfYield) },
             { key: "opm", header: "Op Margin", render: (r: PeerRow) => pct(r.opMargin) },
             { key: "roe", header: "ROE", render: (r: PeerRow) => pct(r.roe) },
             { key: "nde", header: "Net Debt/EBITDA", render: (r: PeerRow) => ratio(r.netDebtEbitda) },
