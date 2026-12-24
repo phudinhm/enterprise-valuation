@@ -8,6 +8,7 @@ import { useMemo } from "react";
 import { Section, KpiGrid, Note, EmptyState } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import { bars, waterfall, CATEGORY_AXIS, csvFrom } from "@/components/modules/shared";
+import { countryPremium } from "@/lib/analytics/country";
 import { capmWacc, effectiveTaxRate, impliedCostOfDebt, valuationBeta } from "@/lib/analytics/valuation";
 import { col, isEmpty, last, sum, toDisplay, yearLabels } from "@/lib/data/frame";
 import { asPct, clamp, isNum, money, pct, pickNum, safeDiv, toneFor } from "@/lib/format";
@@ -63,7 +64,7 @@ export default function CapitalAllocation({ co, fx, sym, theme, explainOpen }: M
   const beta = valuationBeta(pickNum(co.info, "beta"));
   const costDebt = impliedCostOfDebt(last(incD, "Interest Expense"), last(bsD, "Total Debt"));
   const { wacc, costEquity } = capmWacc(
-    beta, co.riskFreeRate, 0.05, costDebt, taxRate,
+    beta, co.riskFreeRate + (countryPremium(co.info.country) ?? 0) / 100, 0.05, costDebt, taxRate,
     (co.marketCap ?? 0) * fx,
     (pickNum(co.info, "totalDebt") ?? last(bsD, "Total Debt") ?? 0) * (pickNum(co.info, "totalDebt") ? fx : 1),
   );

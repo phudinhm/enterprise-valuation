@@ -14,6 +14,8 @@ import {
 } from "@/lib/analytics/valuation";
 import { isLender } from "@/lib/analytics/scorecard";
 import { majorUnit } from "@/lib/data/currency";
+import { countryPremium } from "@/lib/analytics/country";
+import { COUNTRY_PREMIUM_SOURCE } from "@/lib/analytics/countryPremiums";
 import { col, last, median } from "@/lib/data/frame";
 import { asPct, clamp, isNum, money, pickNum, price as fmtPrice, ratio, safeDiv, toneFor } from "@/lib/format";
 import type { ModuleProps } from "@/components/modules/types";
@@ -57,7 +59,9 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
   const erp = erpPct / 100;
   // The risk-free rate is the US 10-year yield, whatever currency the cash flows
   // are in. This premium is where a different rate or country risk goes.
-  const [premiumPct, setPremiumPct] = useState(0);
+  const tablePremium = countryPremium(info.country);
+  const [premiumOverride, setPremiumPct] = useState<number | null>(null);
+  const premiumPct = premiumOverride ?? tablePremium ?? 0;
   const baseRate = co.riskFreeRate + premiumPct / 100;
   const foreign = majorUnit(co.currency) !== "USD";
 
@@ -176,12 +180,12 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
           <Slider
             label="Country and currency premium (%)"
             min={-3}
-            max={10}
-            step={0.25}
+            max={25}
+            step={0.01}
             value={premiumPct}
             onChange={setPremiumPct}
             format={(v) => `${v.toFixed(2)}%`}
-            help="Added to the US 10-year yield in the cost of equity. Raise it for currencies with higher rates or country risk than the dollar."
+            help={`Added to the US 10-year yield in the cost of equity. Pre-filled with the country risk premium over the US (${COUNTRY_PREMIUM_SOURCE}). It does not cover an inflation gap between currencies, so adjust for that yourself.`}
           />
           <Slider
             label="Terminal growth (%)"
@@ -318,7 +322,7 @@ export default function IntrinsicValuation({ co, extras, fx, sym, targetCurrency
       <Note
         record={false}
         tone="warn"
-        text={`The discount rate starts from the US 10-year yield, but these figures are in ${majorUnit(co.currency)}. Where that currency carries higher rates or country risk than the dollar, set the country and currency premium before reading the upside.`}
+        text={`The discount rate starts from the US 10-year yield, but these figures are in ${majorUnit(co.currency)}. ${tablePremium === null ? "No country risk premium is listed for this company" : `The ${tablePremium.toFixed(2)}% default premium covers country risk only`}: where inflation in this currency differs from dollar inflation, move the premium by that gap before reading the upside.`}
       />
     ) : null;
   }

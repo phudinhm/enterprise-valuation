@@ -100,7 +100,7 @@ scripts/        the verification suite
 
 ## Verification
 
-`npm run verify` runs 137 checks over the analytics engines: the DCF against a
+`npm run verify` runs 141 checks over the analytics engines: the DCF against a
 hand-computed annuity plus Gordon terminal, the reverse DCF against a growth
 rate it must recover, CAPM against its own definition, Altman Z and Piotroski F
 against worked examples, XIRR against a one-year round trip, TWRR against
@@ -117,8 +117,10 @@ a previous run, so a change in behaviour fails rather than silently rebaselining
   terminal rate. Stock-based compensation is deducted unless you switch it off.
 * Beta is held within 0.6 to 2.5. The default stage-1 growth is held to 15% and
   to no more than 5 points above the multi-year revenue CAGR.
-* The risk-free rate is the US 10-year yield. For other currencies, set the
-  country and currency premium.
+* The risk-free rate is the US 10-year yield. The cost of equity adds the
+  company's country risk premium over the US from Damodaran's July 2026 table
+  (`lib/analytics/countryPremiums.ts`, refreshed by hand). It does not cover an
+  inflation gap between currencies; adjust the slider for that.
 * Lenders and insurers get a justified price-to-book in place of a DCF.
 * Filings in a currency other than the quote are converted at today's rate, and
   so are portfolio costs and history, so currency moves are not part of those

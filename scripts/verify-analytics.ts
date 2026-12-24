@@ -18,6 +18,7 @@ import { ttmFromQuarters, toDisplay, median, quantile, stdev, pctChange, yearLab
 import { money, pct, asPct, ratio, dividendYield, deAsRatio, safeDiv, cagr, monogram } from "@/lib/format";
 import { stooqSymbol } from "@/lib/data/stooq";
 import { completeStatements } from "@/lib/data/yahoo";
+import { countryPremium } from "@/lib/analytics/country";
 import { defaultGrowth, valuationBeta } from "@/lib/analytics/valuation";
 import { markdownToHtml } from "@/components/ui/markdown";
 
@@ -394,6 +395,13 @@ console.log("Regressions");
 {
   eq("a negative beta is held at the floor", valuationBeta(-0.21), 0.6);
   eq("one strong quarter cannot set the growth default", defaultGrowth(0.36, 1.37, -0.11), 0.05);
+}
+
+{
+  eq("the US carries no country premium", countryPremium("United States"), 0);
+  eq("country premium is measured over the US", countryPremium("Vietnam"), 3.5);
+  eq("provider spellings are matched", countryPremium("South Korea"), 0.39);
+  eq("an unlisted country is reported as such", countryPremium("Atlantis"), null);
 }
 
 console.log("Backup source mapping");
