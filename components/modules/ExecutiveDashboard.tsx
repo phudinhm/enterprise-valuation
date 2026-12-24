@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import { bars, line, waterfall, CATEGORY_AXIS, csvFrom, secondaryAxisLayout } from "@/components/modules/shared";
-import { buildScorecard, qualityFlags } from "@/lib/analytics/scorecard";
+import { buildScorecard, isBank, leverageMultiple, qualityFlags } from "@/lib/analytics/scorecard";
 import { grahamNumber } from "@/lib/analytics/valuation";
 import { col, last, toDisplay, yearLabels, latestRow, isEmpty } from "@/lib/data/frame";
 import {
@@ -36,12 +36,12 @@ export default function ExecutiveDashboard(props: ModuleProps) {
   const bandColour = (total ?? 0) >= 65 ? theme.success : (total ?? 0) >= 40 ? theme.warning : theme.danger;
 
   const pe = pickNum(info, "trailingPE");
-  const fcfYield = safeDiv(co.baseFcf, co.marketCap);
+  const fcfYield = isBank(co) ? null : safeDiv(co.baseFcf, co.marketCap);
   const de = deAsRatio(pickNum(info, "debtToEquity"));
   const ev = pickNum(info, "enterpriseValue");
   const divFacts = dividendFacts(info, co.price);
   const divYield = divFacts.yield;
-  const ndEbitda = safeDiv(co.netDebt, pickNum(info, "ebitda"));
+  const ndEbitda = leverageMultiple(co);
 
   const scored = scorecard.pillars.filter((p) => isNum(p.score));
   const strongest = scored.length ? scored.reduce((a, b) => ((b.score ?? 0) > (a.score ?? 0) ? b : a)) : null;
@@ -132,7 +132,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
           {
             label: "FCF yield",
             value: asPct(fcfYield),
-            sub: `FCF ${money(conv(co.baseFcf, fx), sym)}`,
+            sub: isBank(co) ? "Not meaningful for a bank" : `FCF ${money(conv(co.baseFcf, fx), sym)}`,
             tone: toneFor(isNum(fcfYield) ? fcfYield * 100 : null, 5, 2),
             help: "Free cash flow divided by market cap: the cash return at today's price.",
           },

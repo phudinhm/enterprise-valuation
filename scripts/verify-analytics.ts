@@ -7,12 +7,20 @@
 
 import { dcf, impliedGrowth, grahamNumber, lynchValue, capmWacc, effectiveTaxRate, impliedCostOfDebt } from "@/lib/analytics/valuation";
 import { altmanZ, piotroskiF } from "@/lib/analytics/scoring";
-import { xirr, twrr, simulatePosition, effectivePositions } from "@/lib/analytics/portfolio";
+import { xirr, twrr, twrIndex, simulatePosition, effectivePositions } from "@/lib/analytics/portfolio";
 import { normPpf, riskStats, dailyReturns, drawdownSeries, simulatePaths, correlationMatrix, histogram } from "@/lib/analytics/risk";
 import { enrich, sma, ema, rsi } from "@/lib/analytics/indicators";
 import { buildForecast, detectShocks } from "@/lib/analytics/forecast";
-import { scale } from "@/lib/analytics/scorecard";
-import { ttmFromQuarters, toDisplay, median, quantile, stdev, pctChange, yearLabels } from "@/lib/data/frame";
+import { buildScorecard, computeExtras, leverageMultiple, scale } from "@/lib/analytics/scorecard";
+import {
+  alignTo, lastPair, lineGrowth, median, pctChange, quantile, stdev, toDisplay, ttmFromQuarters, yearLabels,
+  type Statement, type Statements,
+} from "@/lib/data/frame";
+import { deriveLines, dropSparse, shareDates, supplementStatement } from "@/lib/data/merge";
+import { statementsFromFacts, type CompanyFacts, type FactEntry } from "@/lib/data/sec";
+import { finishStatements } from "@/lib/data/company";
+import { accountsToQuoteCurrency, majorUnit, pricesToMajorUnit } from "@/lib/data/currency";
+import type { Company } from "@/lib/data/types";
 import { money, pct, asPct, ratio, dividendYield, deAsRatio, safeDiv, cagr, monogram } from "@/lib/format";
 import { stooqSymbol } from "@/lib/data/stooq";
 import { markdownToHtml } from "@/components/ui/markdown";
@@ -55,7 +63,7 @@ eq("cagr refuses a negative start", cagr(-100, 50, 3), null);
 
 // debtToEquity arrives as a percentage; anything above 5 must be scaled.
 near("deAsRatio scales a percentage", deAsRatio(154), 1.54);
-near("deAsRatio leaves a true ratio alone", deAsRatio(1.54), 1.54);
+near("deAsRatio reads a small figure as a percentage too", deAsRatio(1.99), 0.0199);
 
 // Yield is derived from the rate first, because the reported field has meant
 // both a fraction and a percentage across upstream versions.
@@ -185,6 +193,13 @@ eq("XIRR refuses same-signed flows", xirr([{ date: "2023-01-01", amount: -100 },
 near("effective positions of an equal-weight four", effectivePositions([0.25, 0.25, 0.25, 0.25]), 4, 1e-12);
 near("effective positions of a concentrated book", effectivePositions([0.9, 0.1]), 1 / 0.82, 1e-12);
 
+{
+  // 100 grows 10%, then 110 of new money arrives on a flat day.
+  const index = twrIndex([100, 110, 220], [100, 0, 110]);
+  near("new money does not move the performance index", index[2], 110, 1e-9);
+  near("the index ends at the time-weighted return", twrr([100, 110, 220], [100, 0, 110])!, 0.1, 1e-12);
+}
+
 console.log("Risk");
 near("normPpf at the median", normPpf(0.5), 0, 1e-9);
 near("normPpf at the 5% tail", normPpf(0.05), -1.6448536, 1e-5);
@@ -297,6 +312,29 @@ console.log("Statement frame");
   eq("FX converts monetary lines", d.rows["Total Revenue"], [200]);
   eq("FX leaves share counts alone", d.rows["Share Issued"], [50]);
 }
+{
+  const eps = { periods: ["2024-12-31"], rows: { "Diluted EPS": [3] } };
+  eq("FX converts earnings per share", toDisplay(eps, 2).rows["Diluted EPS"], [6]);
+
+  const gap = { periods: ["2024-12-31", "2025-03-31", "2025-06-30", "2025-12-31"], rows: { "Total Revenue": [1, 1, 1, 1] } };
+  eq("TTM refuses quarters that are not consecutive", ttmFromQuarters(gap).periods, []);
+  const three = { periods: ["2025-03-31", "2025-06-30", "2025-09-30"], rows: { "Total Revenue": [1, 1, 1] } };
+  eq("TTM refuses fewer than four quarters", ttmFromQuarters(three).periods, []);
+  const shares = {
+    periods: ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"],
+    rows: { "Diluted Average Shares": [100, 102, 104, 106] },
+  };
+  eq("TTM averages share counts", ttmFromQuarters(shares).rows["Diluted Average Shares"], [103]);
+
+  near("growth of a positive line", lineGrowth("Net Income", 120, 100)!, 0.2, 1e-12);
+  eq("growth from a loss is not a percentage", lineGrowth("Net Income", 50, -100), null);
+  near("growth of an outflow is the outflow growing", lineGrowth("Capital Expenditure", -12, -10)!, 0.2, 1e-12);
+
+  const inc = { periods: ["2023-12-31", "2024-12-31"], rows: { EBIT: [100, 200], "Interest Expense": [10, null] } };
+  eq("a ratio uses the latest year reporting both sides", lastPair(inc, ["EBIT"], ["Interest Expense"]),
+    { a: 100, b: 10, period: "2023-12-31", latest: false });
+  eq("lines align by date, not position", alignTo(inc, ["2024-12-31", "2025-12-31"], "EBIT"), [200, null]);
+}
 near("median of an odd sample", median([3, 1, 2])!, 2);
 near("median of an even sample", median([4, 1, 2, 3])!, 2.5);
 near("quantile interpolates", quantile([1, 2, 3, 4], 0.5)!, 2.5);
@@ -305,6 +343,128 @@ eq("pctChange has no first value", pctChange([100, 110])[0], null);
 near("pctChange is period-on-period", pctChange([100, 110])[1]!, 0.1, 1e-12);
 eq("year labels use the fiscal year", yearLabels(["2024-09-28"]), ["FY2024"]);
 eq("quarterly labels name the month", yearLabels(["2024-09-28"], "Quarterly"), ["Sep 2024"]);
+
+console.log("Statement repair");
+{
+  const none: Statement = { periods: [], rows: {} };
+  const only = (inc: Statement, bs = none, cf = none): Statements => ({ inc, bs, cf });
+
+  const blank = only({ periods: ["2025-12-31"], rows: { "Cost Of Revenue": [60], "Gross Profit": [40], "Operating Income": [30] } });
+  eq("revenue is cost of revenue plus gross profit", deriveLines(blank).statements.inc.rows["Total Revenue"], [100]);
+  ok("and is declared as computed", deriveLines(blank).derived.includes("Total Revenue"));
+  const cf = { periods: ["2025-12-31"], rows: { "Depreciation And Amortization": [5], "Operating Cash Flow": [50], "Capital Expenditure": [-20] } };
+  const full = deriveLines(only(blank.inc, none, cf)).statements;
+  eq("EBITDA is operating profit plus depreciation", full.inc.rows.EBITDA, [35]);
+  eq("free cash flow deducts capex", full.cf.rows["Free Cash Flow"], [30]);
+  const bank = only({ periods: ["2025-12-31"], rows: { "Net Interest Income": [70], "Non Interest Income": [30] } });
+  eq("bank revenue is interest plus other income", deriveLines(bank).statements.inc.rows["Total Revenue"], [100]);
+
+  const mine = { periods: ["2024-09-30", "2025-09-30"], rows: { "Net Income": [10, 11], "Total Debt": [50, 60] } };
+  const theirs = {
+    periods: ["2022-09-24", "2023-09-30", "2024-09-28", "2025-09-27"],
+    rows: { "Net Income": [8, 9, 10, 11], "Total Revenue": [80, 90, 100, 110], "Total Debt": [20, 25, 30, 35] },
+  };
+  const { statement: merged } = supplementStatement(mine, theirs);
+  eq("older filed years extend the history", merged.periods, ["2022-09-24", "2023-09-30", "2024-09-30", "2025-09-30"]);
+  eq("a missing line is filled across nearby dates", merged.rows["Total Revenue"], [80, 90, 100, 110]);
+  eq("an agreeing line is extended", merged.rows["Net Income"], [8, 9, 10, 11]);
+  eq("a line the sources define differently is not spliced", merged.rows["Total Debt"], [null, null, 50, 60]);
+
+  const snapped = shareDates(only({ periods: ["2022-09-30"], rows: { a: [1] } }, { periods: ["2022-09-24"], rows: { b: [1] } }));
+  eq("the statements share one set of dates", snapped.bs.periods, ["2022-09-30"]);
+  const sparse = {
+    periods: ["2021-12-31", "2022-12-31"],
+    rows: { a: [null, 1], b: [null, 1], c: [null, 1], d: [null, 1], e: [1, 1], f: [null, 1] },
+  };
+  eq("a placeholder year is dropped", dropSparse(sparse, 5).periods, ["2022-12-31"]);
+}
+
+{
+  const none: Statement = { periods: [], rows: {} };
+  const inc = {
+    periods: ["2022-12-31", "2023-12-31"],
+    rows: { "Operating Income": [90, 100], "Pretax Income": [95, 98], "Interest Expense": [5, 10], EBIT: [null, 100] },
+  };
+  eq("a filled EBIT keeps the provider's definition", deriveLines({ inc, bs: none, cf: none }).statements.inc.rows.EBIT, [90, 100]);
+}
+
+console.log("SEC filings");
+{
+  const year = (y: number, val: number, filed = `${y + 1}-02-01`): FactEntry =>
+    ({ form: "10-K", start: `${y}-01-01`, end: `${y}-12-31`, val, filed });
+  const cumulative = (end: string, val: number, form = "10-Q"): FactEntry =>
+    ({ form, start: "2025-01-01", end, val, filed: "2026-02-01" });
+  const facts: CompanyFacts = {
+    facts: {
+      "us-gaap": {
+        Revenues: { units: { USD: [year(2021, 90), year(2022, 100), year(2025, 400)] } },
+        RevenueFromContractWithCustomerExcludingAssessedTax: { units: { USD: [year(2022, 70), year(2023, 110), year(2024, 120)] } },
+        NetIncomeLoss: { units: { USD: [year(2025, 40, "2026-02-01"), year(2025, 41, "2026-06-01")], EUR: [year(2025, 999)] } },
+        PaymentsForRepurchaseOfCommonStock: { units: { USD: [year(2025, 7)] } },
+        NetCashProvidedByUsedInOperatingActivities: {
+          units: { USD: [cumulative("2025-03-31", 10), cumulative("2025-06-30", 25), cumulative("2025-09-30", 45), cumulative("2025-12-31", 70, "10-K")] },
+        },
+        EarningsPerShareDiluted: { units: { "USD/shares": [year(2022, 10), year(2025, 2)] } },
+      },
+    },
+  };
+  const annual = statementsFromFacts(facts, false, "USD", [{ date: "2024-06-10", ratio: 10 }]);
+  eq("revenue joins the concepts a company switched between, broadest first", annual.inc.rows["Total Revenue"], [90, 100, 110, 120, 400]);
+  eq("a restatement supersedes the original", annual.inc.rows["Net Income"].at(-1), 41);
+  eq("buybacks are an outflow", annual.cf.rows["Repurchase Of Capital Stock"], [-7]);
+  eq("EPS filed before a split is restated", annual.inc.rows["Diluted EPS"], [null, 1, null, null, 2]);
+  const quarters = statementsFromFacts(facts, true);
+  eq("quarters come out of cumulative cash flow", quarters.cf.rows["Operating Cash Flow"], [10, 15, 20, 25]);
+
+  const primary: Statements = {
+    inc: { periods: ["2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"], rows: { "Net Income": [null, null, null, 41], "Tax Provision": [1, 2, 3, 4] } },
+    bs: { periods: [], rows: {} }, cf: { periods: [], rows: {} }, currency: "USD",
+  };
+  eq("a US filer reaches five years", finishStatements(primary, facts, false).statements.inc.periods.length, 5);
+  eq("filings in another currency are not mixed in",
+    finishStatements({ ...primary, currency: "TWD" }, facts, false).statements.inc.rows["Total Revenue"], undefined);
+}
+
+console.log("Currencies");
+{
+  eq("pence resolve to pounds", majorUnit("GBp"), { currency: "GBP", factor: 0.01 });
+  const london = pricesToMajorUnit({ currency: "GBp", currentPrice: 3787.5, marketCap: 212e9, dividendRate: 1.2 });
+  eq("a pence price is stated in pounds", [london.currency, london.currentPrice], ["GBP", 37.875]);
+  eq("market cap and dividend are already in pounds", [london.marketCap, london.dividendRate], [212e9, 1.2]);
+  // A company keeping books at 30 to the dollar: 3,000 of revenue is 100.
+  const adr = accountsToQuoteCurrency({
+    marketCap: 1000, totalRevenue: 3000, ebitda: 1500, totalDebt: 600, totalCash: 300, freeCashflow: 900,
+    debtToEquity: 20, sharesOutstanding: 10, priceToBook: 0.3,
+  }, 1 / 30);
+  near("accounts convert to the quote currency", adr.freeCashflow as number, 30, 1e-9);
+  near("enterprise value uses converted debt and cash", adr.enterpriseValue as number, 1010, 1e-9);
+  near("EV/EBITDA follows", adr.enterpriseToEbitda as number, 20.2, 1e-9);
+  near("price to book is rebuilt from converted equity", adr.priceToBook as number, 10, 1e-9);
+}
+
+console.log("Scorecard inputs");
+{
+  const make = (over: Partial<Company>, ebit: number): Company => ({
+    ticker: "T", name: "T", currency: "USD", sector: "Technology", industry: "Software", exchange: "", info: { ebitda: 50 },
+    derived: [], quoteFields: 12, quoteMetricCount: 12,
+    annual: {
+      inc: { periods: ["2021-12-31", "2023-12-31"], rows: { "Total Revenue": [100, 121], EBIT: [5, ebit], "Interest Expense": [5, 10], "Net Income": [1, 2] } },
+      bs: { periods: [], rows: {} }, cf: { periods: ["2023-12-31"], rows: { "Operating Cash Flow": [4], "Free Cash Flow": [3] } },
+    },
+    quarterly: { inc: { periods: [], rows: {} }, bs: { periods: [], rows: {} }, cf: { periods: [], rows: {} } },
+    price: 10, previousClose: 10, shares: 10, marketCap: 100, netDebt: 100, baseFcf: 3, normalisedFcf: 3, dividendHistory: [],
+    sources: {}, errors: [], riskFreeRate: 0.04, riskFreeLive: true, statementCurrency: "USD", statementFx: 1,
+    filledLines: [], computedLines: [], historyNote: null, ...over,
+  });
+  near("CAGR counts years, not columns", computeExtras(make({}, 40)).revCagr!, 0.1, 1e-3);
+  near("interest cover", computeExtras(make({}, 40)).interestCover!, 4);
+  near("an operating loss gives negative cover", computeExtras(make({}, -40)).interestCover!, -4);
+  near("net debt over EBITDA", leverageMultiple(make({}, 1))!, 2);
+  eq("negative EBITDA has no leverage multiple", leverageMultiple(make({ info: { ebitda: -50 } }, 1)), null);
+  const bank = make({ industry: "Banks - Diversified" }, 1);
+  eq("a bank is not scored on cash conversion", computeExtras(bank).cashConversion, undefined);
+  eq("nor on free cash flow yield", buildScorecard(bank, {}).pillars[0].drivers[0].score, null);
+}
 
 console.log("Backup source mapping");
 eq("a US symbol maps to Stooq", stooqSymbol("AAPL"), "aapl.us");

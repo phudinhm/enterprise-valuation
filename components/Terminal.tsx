@@ -94,14 +94,18 @@ export default function Terminal() {
     company && wantCurrency !== nativeCurrency
       ? `/api/fx?from=${encodeURIComponent(nativeCurrency)}&to=${encodeURIComponent(wantCurrency)}`
       : null;
-  const { data: fxData } = useApi<{ rate: number | null }>(fxUrl);
+  const { data: fxData, error: fxError } = useApi<{ from: string; to: string; rate: number | null }>(fxUrl);
 
   // A genuine FX lookup failure must not silently misstate every figure with a
-  // wrong 1:1 rate: fall back to the native currency and say so.
-  const fxResolved = fxUrl ? fxData?.rate ?? null : 1;
-  const fxFailed = Boolean(fxUrl) && fxData !== null && fxData?.rate === null;
-  const fx = isNum(fxResolved) ? fxResolved : 1;
-  const targetCurrency = fxFailed ? nativeCurrency : wantCurrency;
+  // wrong 1:1 rate: fall back to the native currency and say so. The previous
+  // pair's rate stays in `fxData` until the new one arrives, so it only counts
+  // when it is for this pair.
+  const fxRate = fxData?.from === nativeCurrency && fxData?.to === wantCurrency ? fxData.rate : null;
+  const fxAnswered = fxData?.from === nativeCurrency && fxData?.to === wantCurrency;
+  const fxFailed = Boolean(fxUrl) && (Boolean(fxError) || (fxAnswered && !isNum(fxRate)));
+  const fxPending = Boolean(fxUrl) && !fxFailed && !isNum(fxRate);
+  const fx = fxUrl && isNum(fxRate) ? fxRate : 1;
+  const targetCurrency = fxFailed || fxPending ? nativeCurrency : wantCurrency;
   const sym = currencySymbol(targetCurrency);
 
   const extras = useMemo(() => (company ? computeExtras(company) : {}), [company]);
@@ -155,6 +159,22 @@ export default function Terminal() {
                 <Banner tone="warn">
                   A live {nativeCurrency} → {wantCurrency} rate was not available, so every figure below is
                   shown in the native currency ({nativeCurrency}).
+                </Banner>
+              ) : null}
+
+              {fxPending ? (
+                <Caption>
+                  Fetching the {nativeCurrency} to {wantCurrency} rate; figures are in {nativeCurrency} until it
+                  arrives.
+                </Caption>
+              ) : null}
+
+              {company.statementFx === null ? (
+                <Banner tone="warn">
+                  {company.name} keeps its accounts in {company.statementCurrency} but trades in{" "}
+                  {nativeCurrency}, and no exchange rate between them was available. The statements and every
+                  ratio built on them are left out rather than shown in mixed currencies. Use{" "}
+                  <b>Refresh market data</b> to try again.
                 </Banner>
               ) : null}
 
@@ -231,7 +251,9 @@ function CompanyHeader({
               <span className="hdr-chip">{company.sector}</span>
               <span className="hdr-chip">{company.industry}</span>
               <span className="hdr-chip">{company.exchange}</span>
-              Reported in {nativeCurrency} · shown in {targetCurrency}
+              Quoted in {nativeCurrency}
+              {company.statementCurrency !== nativeCurrency ? `, accounts in ${company.statementCurrency}` : ""} · shown in{" "}
+              {targetCurrency}
               {nativeCurrency === targetCurrency ? "" : ` at ${fx.toFixed(4)}`}
             </div>
           </div>

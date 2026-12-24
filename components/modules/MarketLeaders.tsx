@@ -13,6 +13,7 @@ import { MARKET_POOLS, SECTOR_ETF_MAP } from "@/lib/constants";
 import { fmtDate, isNum, money, pct, price as fmtPrice } from "@/lib/format";
 import type { ModuleProps } from "@/components/modules/types";
 import type { LeaderRow } from "@/lib/data/types";
+import { badToGood } from "@/lib/theme";
 
 const MODES = ["By market", "By sector", "Custom list"] as const;
 const ALL_MARKETS = "All tracked markets";
@@ -50,7 +51,7 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
   const top = board.slice(0, topN);
 
   const { data: closesData } = useApi<{ dates: string[]; series: Record<string, (number | null)[]> }>(
-    top.length ? `/api/closes?tickers=${top.map((t) => t.ticker).join(",")}&range=3y&interval=1wk` : null,
+    top.length ? `/api/closes?tickers=${top.map((t) => t.ticker).join(",")}&range=3y&interval=1wk&raw=1` : null,
   );
 
   // Today's share count applied to historical prices — the only market-cap
@@ -203,7 +204,7 @@ export default function MarketLeaders({ targetCurrency, sym, theme, explainOpen 
                       ...[...new Set(top.map((t) => t.market))].map(() => 10),
                       ...top.map((t) => t.netMargin ?? 10),
                     ],
-                    colorscale: "RdYlGn",
+                    colorscale: badToGood(theme),
                     cmid: 10,
                   },
                   textinfo: "label+percent root",

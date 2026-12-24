@@ -5,17 +5,19 @@
 // item, and a link to the market's primary filing source.
 
 import { useMemo, useState } from "react";
-import { Section, Caption, EmptyState, Tabs, Segmented, Card, Loading } from "@/components/ui/primitives";
+import { isBank } from "@/lib/analytics/scorecard";
+import { Banner, Section, Caption, EmptyState, Tabs, Segmented, Card, Loading } from "@/components/ui/primitives";
 import Figure from "@/components/ui/Figure";
 import DataTable, { type Column } from "@/components/ui/DataTable";
 import { waterfall, CATEGORY_AXIS, line, csvFrom } from "@/components/modules/shared";
 import { LINE_ITEMS, SECTOR_COST_NOTES } from "@/lib/glossary";
-import { filingSource, PER_SHARE_ITEMS } from "@/lib/constants";
+import { filingSource, NON_CURRENCY_ITEMS, PER_SHARE_ITEMS } from "@/lib/constants";
 import {
-  col, isEmpty, last, latestRow, tailOne, toDisplay, ttmFromQuarters, yearLabels,
+  col, isEmpty, last, latestRow, lineGrowth, tailOne, toDisplay, ttmFromQuarters, yearLabels, yearsBetween,
 } from "@/lib/data/frame";
 import type { Statement } from "@/lib/data/frame";
-import { asPct, cagr, isNum, money, pickNum, safeDiv, NA } from "@/lib/format";
+import { APPROX_EPS } from "@/lib/data/merge";
+import { asPct, cagr, fmtDate, isNum, money, pickNum, price as fmtPrice, safeDiv, NA } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
 import type { ModuleProps } from "@/components/modules/types";
 import type { IndustryBenchmark } from "@/lib/data/types";
@@ -24,6 +26,29 @@ const VIEWS = ["Reported", "Common size", "Growth"] as const;
 type View = (typeof VIEWS)[number];
 const TABS = ["Income statement", "Balance sheet", "Cash flow", "Line by line"];
 const LINE_GROUPS = ["Income statement lines", "Balance sheet lines", "Cash flow lines"];
+
+/** One scale for every table on the page, so a five-year row fits on screen and
+ *  the lines can be compared by eye. */
+function tableUnit(statements: Statement[]): { divisor: number; label: string; dp: number } {
+  let largest = 0;
+  for (const s of statements) {
+    for (const [name, series] of Object.entries(s.rows)) {
+      if (NON_CURRENCY_ITEMS.has(name)) continue;
+      for (const v of series) if (isNum(v)) largest = Math.max(largest, Math.abs(v));
+    }
+  }
+  if (largest >= 1e14) return { divisor: 1e9, label: "billions", dp: 0 };
+  if (largest >= 1e9) return { divisor: 1e6, label: "millions", dp: 0 };
+  if (largest >= 1e6) return { divisor: 1e3, label: "thousands", dp: 0 };
+  return { divisor: 1, label: "", dp: 0 };
+}
+
+const toPoints = (fraction: number | null): number | null => (fraction === null ? null : fraction * 100);
+
+function listOf(names: string[]): string {
+  const shown = names.slice(0, 6).join(", ");
+  return names.length > 6 ? `${shown} and ${names.length - 6} other lines` : shown;
+}
 
 export default function FinancialStatements(props: ModuleProps) {
   const { co, fx, sym, targetCurrency, theme, basis, explainOpen } = props;
@@ -61,6 +86,16 @@ export default function FinancialStatements(props: ModuleProps) {
   );
 
   const src = filingSource(co.ticker);
+  const unit = useMemo(() => tableUnit([incD, bsD, cfD]), [incD, bsD, cfD]);
+  const repairs = [
+    co.filledLines.length
+      ? `Gaps in ${listOf(co.filledLines)} were filled from the company's own SEC filings.`
+      : "",
+    co.computedLines.length
+      ? `${listOf(co.computedLines)} ${co.computedLines.length === 1 ? "was" : "were"} left blank by the provider for some periods and computed from the other reported lines (for example, revenue as cost of revenue plus gross profit).`
+      : "",
+  ].filter(Boolean);
+  const flowsMissing = basis === "TTM" && isEmpty(incD) && isEmpty(cfD);
 
   if (isEmpty(incD) && isEmpty(bsD) && isEmpty(cfD)) {
     return (
@@ -76,8 +111,8 @@ export default function FinancialStatements(props: ModuleProps) {
       <Section
         title={`Reported financials — ${basis} basis`}
         sub={
-          `As-reported line items in ${targetCurrency}` +
-          (basis === "TTM" ? " (last four quarters summed for flow items)." : ".") +
+          `Line items in ${targetCurrency}${unit.label ? ` ${unit.label}, except per-share figures` : ""}` +
+          (basis === "TTM" ? " (last four quarters summed; share counts averaged)." : ".") +
           " Use the view switch to move between absolute figures, common-size percentages and growth rates."
         }
       />
@@ -95,7 +130,23 @@ export default function FinancialStatements(props: ModuleProps) {
         .
         <br />
         <span style={{ color: "var(--muted)" }}>{src.rhythm}</span>
+        {repairs.map((text) => (
+          <div key={text} style={{ marginTop: 6 }}>{text}</div>
+        ))}
+        {co.statementCurrency !== co.currency && isNum(co.statementFx) ? (
+          <div style={{ marginTop: 6 }}>
+            The accounts are kept in {co.statementCurrency} and converted at today&apos;s single rate, so growth
+            rates are the company&apos;s own and not distorted by exchange-rate moves.
+          </div>
+        ) : null}
       </Card>
+      {basis === "Annual" && co.historyNote ? <Caption>{co.historyNote}</Caption> : null}
+      {flowsMissing ? (
+        <Banner tone="warn">
+          The last four quarters are not all available, so a trailing-twelve-month income statement and cash
+          flow cannot be added up. The balance sheet below is the latest one reported. Try the Annual basis.
+        </Banner>
+      ) : null}
 
       <Segmented
         label="View"
@@ -128,13 +179,26 @@ export default function FinancialStatements(props: ModuleProps) {
 
       {tab === "Income statement" ? (
         isEmpty(incD) ? (
-          <EmptyState message="No income statement on this basis." />
+          <EmptyState
+            message={`No income statement on ${basis === "TTM" ? "a trailing twelve month" : `the ${basis.toLowerCase()}`} basis.`}
+            hint={
+              basis === "TTM"
+                ? `A twelve-month total needs four consecutive quarters, and the provider holds income statements only for ${
+                    yearLabels(co.quarterly.inc.periods, "Quarterly").join(", ") || "no recent quarter"
+                  }. The Annual basis has the full years.`
+                : "Quarterly detail is often missing outside the United States; try the Annual basis."
+            }
+          />
         ) : (
           <div className="stack">
             <div className="stack">
               <StatementBlock
                 statement={incD}
-                items={["Total Revenue", "Cost Of Revenue", "Gross Profit"]}
+                items={
+                  isBank(co)
+                    ? ["Net Interest Income", "Non Interest Income", "Total Revenue"]
+                    : ["Total Revenue", "Cost Of Revenue", "Gross Profit"]
+                }
                 title="Revenue and gross profit"
                 what="What the company sold and what it kept after the direct cost of selling it."
                 base={col(incD, "Total Revenue")}
@@ -142,7 +206,7 @@ export default function FinancialStatements(props: ModuleProps) {
               />
               <StatementBlock
                 statement={incD}
-                items={["Operating Expense", "Research And Development", "Selling General And Administration", "Operating Income"]}
+                items={["Operating Expense", "Research And Development", "Selling General And Administration", "Operating Income", "EBITDA"]}
                 title="Operating costs and operating profit"
                 what="The overhead layer between gross profit and profit from operations."
                 base={col(incD, "Total Revenue")}
@@ -152,7 +216,7 @@ export default function FinancialStatements(props: ModuleProps) {
                 statement={incD}
                 items={[
                   "Net Non Operating Interest Income Expense", "Interest Expense", "Other Income Expense",
-                  "Pretax Income", "Tax Provision", "Net Income", "Basic EPS", "Diluted EPS",
+                  "Pretax Income", "Tax Provision", "Net Income", "Basic EPS", "Diluted EPS", APPROX_EPS,
                 ]}
                 title="Below the operating line"
                 what="Financing costs, tax, and what finally reaches shareholders."
@@ -212,7 +276,7 @@ export default function FinancialStatements(props: ModuleProps) {
           <div className="stack">
             <StatementBlock
               statement={cfD}
-              items={["Net Income", "Depreciation And Amortization", "Stock Based Compensation", "Change In Working Capital", "Operating Cash Flow"]}
+              items={["Net Income From Continuing Operations", "Depreciation And Amortization", "Stock Based Compensation", "Change In Working Capital", "Operating Cash Flow"]}
               title="Operating activities"
               what="Cash generated by running the business."
             />
@@ -254,7 +318,10 @@ export default function FinancialStatements(props: ModuleProps) {
     base?: (number | null)[] | null;
     benchKey?: "income" | "balance";
   }) {
-    const present = items.filter((i) => statement.rows[i]);
+    // A share of revenue means nothing for a per-share figure.
+    const present = items.filter(
+      (i) => statement.rows[i] && !(view === "Common size" && PER_SHARE_ITEMS.has(i)),
+    );
     if (!present.length) return null;
 
     // Periods run newest-first, and periods with nothing in them are dropped:
@@ -291,9 +358,8 @@ export default function FinancialStatements(props: ModuleProps) {
         cells = order.map(({ i }, pos) => {
           const prevIdx = order[pos + 1]?.i;
           if (prevIdx === undefined) return null;
-          const now = series[i];
-          const before = series[prevIdx];
-          return isNum(now) && isNum(before) && before !== 0 ? (now / before - 1) * 100 : null;
+          const growth = lineGrowth(name, series[i], series[prevIdx]);
+          return growth === null ? null : growth * 100;
         });
       }
 
@@ -307,18 +373,21 @@ export default function FinancialStatements(props: ModuleProps) {
         change:
           view === "Reported" && isNum(cells[0]) && isNum(cells[1]) ? cells[0]! - cells[1]! : null,
         changePct:
-          view === "Reported" && isNum(cells[0]) && isNum(cells[1]) && cells[1] !== 0
-            ? ((cells[0]! - cells[1]!) / Math.abs(cells[1]!)) * 100
-            : null,
+          view === "Reported" ? toPoints(lineGrowth(name, cells[0], cells[1])) : null,
       };
     });
 
+    const amount = (v: number, name?: string): string => {
+      const perShare = name !== undefined && PER_SHARE_ITEMS.has(name);
+      const scaled = perShare || (name !== undefined && NON_CURRENCY_ITEMS.has(name)) ? v : v / unit.divisor;
+      const dp = perShare ? 2 : unit.dp;
+      return scaled.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+    };
     const fmtCell = (v: number | null, name?: string): string => {
       if (!isNum(v)) return NA;
       if (view === "Common size") return `${v.toFixed(1)}%`;
       if (view === "Growth") return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
-      const dp = name && PER_SHARE_ITEMS.has(name) ? 2 : 0;
-      return v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+      return amount(v, name);
     };
 
     const columns: Column<Row>[] = [
@@ -344,11 +413,10 @@ export default function FinancialStatements(props: ModuleProps) {
     } else if (view === "Reported" && rows.some((r) => r.change !== null)) {
       columns.push({
         key: "change",
-        header: "Change",
+        header: order.length > 1 ? `Change vs ${labels[1]}` : "Change",
         render: (r) => {
           if (!isNum(r.change)) return NA;
-          const dp = PER_SHARE_ITEMS.has(r.name) ? 2 : 0;
-          return `${r.change >= 0 ? "+" : ""}${r.change.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
+          return `${r.change >= 0 ? "+" : ""}${amount(r.change, r.name)}`;
         },
       });
       columns.push({
@@ -365,18 +433,33 @@ export default function FinancialStatements(props: ModuleProps) {
 
   function ProfitBridge() {
     const labels = yearLabels(incD.periods, basis);
-    const index = bridgeIndex ?? incD.periods.length - 1;
+    // The basis can change underneath a chosen period, so the index is bounded.
+    const index = Math.min(bridgeIndex ?? incD.periods.length - 1, incD.periods.length - 1);
     const row = Object.fromEntries(
       Object.entries(incD.rows).map(([k, v]) => [k, v[index] ?? null]),
     ) as Record<string, number | null>;
 
-    const rev = row["Total Revenue"] ?? 0;
+    const rev = row["Total Revenue"];
     const gross = row["Gross Profit"];
     const opInc = row["Operating Income"];
     const net = row["Net Income"];
-    const cogs = isNum(gross) ? -(rev - gross) : 0;
-    const opex = isNum(gross) && isNum(opInc) ? -(gross - opInc) : 0;
-    const below = isNum(opInc) && isNum(net) ? -(opInc - net) : 0;
+
+    // A bank or insurer reports no gross or operating profit, so its bridge
+    // skips the steps it does not have rather than drawing them as zero.
+    const steps: [string, number, "absolute" | "relative" | "total"][] = [];
+    if (isNum(rev) && isNum(net)) {
+      steps.push(["Revenue", rev, "absolute"]);
+      let from = rev;
+      if (isNum(gross)) {
+        steps.push(["Cost of revenue", gross - from, "relative"], ["Gross profit", 0, "total"]);
+        from = gross;
+      }
+      if (isNum(opInc)) {
+        steps.push([isNum(gross) ? "Operating costs" : "All operating costs", opInc - from, "relative"], ["Operating profit", 0, "total"]);
+        from = opInc;
+      }
+      steps.push([isNum(opInc) ? "Interest, tax & other" : "Costs, tax & other", net - from, "relative"], ["Net income", 0, "total"]);
+    }
 
     return (
       <div style={{ marginTop: 18 }}>
@@ -392,6 +475,7 @@ export default function FinancialStatements(props: ModuleProps) {
             </option>
           ))}
         </select>
+        {steps.length ? (
         <Figure
           title={`Profit bridge, ${labels[index]}`}
           theme={theme}
@@ -402,13 +486,19 @@ export default function FinancialStatements(props: ModuleProps) {
           how="Read left to right. Blue bars are subtotals; red bars are what was deducted to get there. The **tallest red bar is the company's largest cost**, and the fastest place to look when margins move."
           why="The bridge makes it obvious whether profit is being made or lost in production (cost of revenue), in overheads, or below the operating line in financing and tax."
           data={waterfall(
-            ["Revenue", "Cost of revenue", "Gross profit", "Operating costs", "Operating profit", "Interest & tax", "Net income"],
-            [rev, cogs, 0, opex, 0, below, 0],
-            ["absolute", "relative", "total", "relative", "total", "relative", "total"],
+            steps.map((s) => s[0]),
+            steps.map((s) => s[1]),
+            steps.map((s) => s[2]),
             theme,
           )}
           layout={{ yaxis: { title: sym } }}
         />
+        ) : (
+          <EmptyState
+            message="Revenue or net income is not reported for this period."
+            hint="Some banks and insurers publish neither a revenue total nor the interest and fee income it could be built from."
+          />
+        )}
       </div>
     );
   }
@@ -418,8 +508,8 @@ export default function FinancialStatements(props: ModuleProps) {
   function BalanceCharts() {
     // Rendered full width beneath the tables, so both charts get real room.
     const latest = latestRow(bsD);
-    const ca = latest["Current Assets"] ?? 0;
-    const ta = latest["Total Assets"] ?? 0;
+    const ca = latest["Current Assets"];
+    const ta = latest["Total Assets"];
     const x = yearLabels(bsD.periods, basis);
     const currentAssets = col(bsD, "Current Assets");
     const currentLiabs = col(bsD, "Current Liabilities");
@@ -430,7 +520,7 @@ export default function FinancialStatements(props: ModuleProps) {
 
     return (
       <div className="row two">
-        <Figure
+        {isNum(ca) && isNum(ta) ? <Figure
           title="Asset mix"
           theme={theme}
           height={270}
@@ -447,7 +537,7 @@ export default function FinancialStatements(props: ModuleProps) {
               marker: { colors: [theme.accentSoft, theme.faint] },
             },
           ]}
-        />
+        /> : null}
         {liquidity ? (
           <Figure
             title="Liquidity trend"
@@ -525,7 +615,7 @@ export default function FinancialStatements(props: ModuleProps) {
               "Total Revenue", "Cost Of Revenue", "Gross Profit", "Operating Expense",
               "Research And Development", "Selling General And Administration", "Operating Income",
               "EBITDA", "Interest Expense", "Pretax Income", "Tax Provision", "Net Income",
-              "Basic EPS", "Diluted EPS",
+              "Basic EPS", "Diluted EPS", APPROX_EPS,
             ]}
             base={col(incD, "Total Revenue")}
             benchKey="income"
@@ -578,26 +668,30 @@ export default function FinancialStatements(props: ModuleProps) {
       .map((name) => {
         const series = statement.rows[name];
         if (!series) return null;
-        const present = series.filter(isNum) as number[];
-        if (!present.length) return null;
+        const at = series.map((v, i) => (isNum(v) ? i : -1)).filter((i) => i >= 0);
+        if (!at.length) return null;
 
-        const value = present[present.length - 1];
-        const share = baseLatest ? safeDiv(value, baseLatest) : null;
-        const yoy =
-          present.length >= 2 && present[present.length - 2]
-            ? value / present[present.length - 2] - 1
-            : null;
-        const growth =
-          present.length >= 3 && present[0] > 0
-            ? cagr(present[0], value, present.length - 1)
-            : null;
+        const end = at[at.length - 1];
+        const value = series[end] as number;
+        const perShare = PER_SHARE_ITEMS.has(name);
+        const share = perShare || !baseLatest ? null : safeDiv(value, baseLatest);
+        // Only against the period immediately before, so a gap in the record is
+        // not presented as one period's change.
+        const change = end > 0 ? lineGrowth(name, value, series[end - 1]) : null;
+        const years = yearsBetween(statement.periods[at[0]], statement.periods[end]);
+        const growth = basis === "Annual" && at.length >= 3 ? cagr(series[at[0]], value, years) : null;
         const industry = medians && isNum(medians[name]) ? medians[name] : null;
         const guide = LINE_ITEMS[name];
 
-        const facts: string[] = [`${money(value, sym)} in the latest ${basis.toLowerCase()} period`];
+        const shown = perShare ? fmtPrice(value, sym) : money(value, sym);
+        const facts: string[] = [
+          end === series.length - 1
+            ? `${shown} in the latest ${basis === "TTM" ? "twelve months" : basis === "Quarterly" ? "quarter" : "year"}`
+            : `${shown}, last reported for ${fmtDate(statement.periods[end])}`,
+        ];
         if (share !== null) facts.push(`${asPct(share)} of ${shareLabel}`);
-        if (yoy !== null) facts.push(`${asPct(yoy, 1, true)} on the prior period`);
-        if (growth !== null) facts.push(`${asPct(growth)} a year compounded`);
+        if (change !== null) facts.push(`${asPct(change, 1, true)} on the prior ${basis === "Quarterly" ? "quarter" : "year"}`);
+        if (growth !== null) facts.push(`${asPct(growth, 1, true)} a year compounded over ${Math.round(years)} years`);
         if (industry !== null && share !== null) {
           const gap = share * 100 - industry;
           facts.push(
@@ -611,7 +705,7 @@ export default function FinancialStatements(props: ModuleProps) {
           <div className="defn" key={name}>
             <div className="defn-h">
               <span className="defn-name">{name}</span>
-              <span className="defn-val">{money(value, sym)}</span>
+              <span className="defn-val">{shown}</span>
             </div>
             <div className="defn-row">
               <div className="defn-k">Figures</div>

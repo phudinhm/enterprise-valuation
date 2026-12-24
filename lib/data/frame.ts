@@ -3,7 +3,7 @@
 // `.at(-1)` is always the latest reported period.
 
 import { isNum, MONTHS, type Num } from "@/lib/format";
-import { NON_CURRENCY_ITEMS } from "@/lib/constants";
+import { NON_CURRENCY_ITEMS, OUTFLOW_ITEMS } from "@/lib/constants";
 
 export interface Statement {
   /** ISO date strings, ascending. */
@@ -18,6 +18,8 @@ export interface Statements {
   inc: Statement;
   bs: Statement;
   cf: Statement;
+  /** Currency the figures are stated in, where the source says. */
+  currency?: string;
 }
 
 export const EMPTY_STATEMENTS: Statements = {
@@ -94,6 +96,43 @@ export function seriesWithPeriods(
   return { periods, values };
 }
 
+/** Years between two period ends, for compounding. Counting columns instead
+ *  overstates growth whenever a year is missing. */
+export function yearsBetween(from: string, to: string): number {
+  return (Date.parse(to) - Date.parse(from)) / (365.25 * 86400000);
+}
+
+/** Two lines from the most recent period reporting both, so a ratio never
+ *  divides this year's profit by an interest bill last disclosed years ago. */
+export function lastPair(
+  s: Statement | null | undefined, a: string[], b: string[],
+): { a: number; b: number; period: string; latest: boolean } | null {
+  const left = col(s, ...a);
+  const right = col(s, ...b);
+  if (!s || !left || !right) return null;
+  for (let i = s.periods.length - 1; i >= 0; i--) {
+    if (isNum(left[i]) && isNum(right[i])) {
+      return { a: left[i] as number, b: right[i] as number, period: s.periods[i], latest: i === s.periods.length - 1 };
+    }
+  }
+  return null;
+}
+
+/** A line re-indexed onto another statement's periods. Statements from one
+ *  company do not always cover the same years, so pairing them by position
+ *  silently compares different ones. */
+export function alignTo(
+  s: Statement | null | undefined, periods: string[], ...names: string[]
+): (number | null)[] | null {
+  const series = col(s, ...names);
+  if (!s || !series) return null;
+  const index = new Map(s.periods.map((p, i) => [p, i]));
+  return periods.map((p) => {
+    const i = index.get(p);
+    return i === undefined ? null : series[i];
+  });
+}
+
 /** A whole period as a name -> value record, for the row-wise scorers. */
 export function rowAt(s: Statement | null | undefined, index: number): Record<string, number | null> {
   if (!s || s.periods.length === 0) return {};
@@ -122,15 +161,34 @@ export function toDisplay(s: Statement | null | undefined, rate: number): Statem
   return { periods: s.periods, rows };
 }
 
+/** Whether the last four quarters really are four consecutive quarters. A feed
+ *  that skips one would otherwise have fifteen months summed and labelled as
+ *  twelve. */
+export function hasFullYear(s: Statement | null | undefined): boolean {
+  if (!s || s.periods.length < 4) return false;
+  const [first, last] = [s.periods[s.periods.length - 4], s.periods[s.periods.length - 1]];
+  const days = (Date.parse(last) - Date.parse(first)) / 86400000;
+  return days >= 250 && days <= 300;
+}
+
+const AVERAGED_ITEMS = new Set(["Basic Average Shares", "Diluted Average Shares", "Tax Rate For Calcs"]);
+
 /** Trailing-twelve-month flow statement: the last four reported quarters
- *  summed, stamped with the latest quarter end. */
+ *  summed, stamped with the latest quarter end. Share counts and rates are
+ *  averaged, because four quarters of the same shares are not four times the
+ *  shares. A line missing any quarter is left blank rather than understated,
+ *  and nothing is returned at all unless the four quarters are consecutive. */
 export function ttmFromQuarters(s: Statement | null | undefined): Statement {
-  if (!s || s.periods.length === 0) return EMPTY_STATEMENT;
-  const startIdx = Math.max(0, s.periods.length - 4);
+  if (!s || !hasFullYear(s)) return EMPTY_STATEMENT;
   const rows: Record<string, (number | null)[]> = {};
   for (const [name, series] of Object.entries(s.rows)) {
-    const window = series.slice(startIdx).filter(isNum) as number[];
-    rows[name] = [window.length ? window.reduce((a, b) => a + b, 0) : null];
+    const window = series.slice(-4).filter(isNum) as number[];
+    if (window.length < 4) {
+      rows[name] = [null];
+      continue;
+    }
+    const total = window.reduce((a, b) => a + b, 0);
+    rows[name] = [AVERAGED_ITEMS.has(name) ? total / 4 : total];
   }
   return { periods: [s.periods[s.periods.length - 1]], rows };
 }
@@ -154,6 +212,7 @@ export function yearLabels(periods: string[], basis = "Annual"): string[] {
     if (basis === "Quarterly") {
       return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
     }
+    if (basis === "TTM") return `TTM to ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
     return `FY${d.getUTCFullYear()}`;
   });
 }
@@ -166,6 +225,15 @@ export function pctChange(values: (number | null)[]): (number | null)[] {
     if (!isNum(v) || !isNum(prev) || prev === 0) return null;
     return v / prev - 1;
   });
+}
+
+/** Growth of one statement line between two periods, as a fraction. Null when
+ *  the earlier figure is a loss or zero, where a percentage has no meaning:
+ *  going from -100 to 50 is not "-150%". */
+export function lineGrowth(name: string, now: Num, before: Num): number | null {
+  if (!isNum(now) || !isNum(before) || before === 0) return null;
+  if (before > 0) return now / before - 1;
+  return OUTFLOW_ITEMS.has(name) && now <= 0 ? now / before - 1 : null;
 }
 
 export function sum(series: (number | null)[] | null | undefined): number {

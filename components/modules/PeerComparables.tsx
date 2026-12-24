@@ -90,7 +90,7 @@ export default function PeerComparables({ co, fx, sym, targetCurrency, theme, ex
 
   // Applying the peer group's own multiples to this company's fundamentals.
   const field = useMemo<FieldRow[]>(() => {
-    const shares = co.shares ?? 1;
+    const shares = co.shares;
     const netDebt = co.netDebt * fx;
     const curPrice = (co.price ?? 0) * fx;
     const revenue = (pickNum(co.info, "totalRevenue") ?? 0) * fx;
@@ -100,16 +100,17 @@ export default function PeerComparables({ co, fx, sym, targetCurrency, theme, ex
       ["pe", "P/E", (pickNum(co.info, "trailingEps") ?? 0) * fx, "equity"],
       ["pb", "P/B", (pickNum(co.info, "bookValue") ?? 0) * fx, "equity"],
       ["evEbitda", "EV/EBITDA", ebitda, "enterprise"],
-      ["evSales", "EV/Sales", shares ? revenue / shares : 0, "equity"],
+      ["evSales", "EV/Sales", revenue, "enterprise"],
     ];
 
     const out: FieldRow[] = [];
     for (const [key, label, value, kind] of fundamentals) {
       if (!isNum(value) || value <= 0) continue;
+      if (kind === "enterprise" && !shares) continue;
       const multiples = peersOnly.map((r) => r[key] as number | null).filter(isNum) as number[];
       if (multiples.length < 3) continue;
       const implied = (m: number) =>
-        kind === "enterprise" ? (m * value - netDebt) / shares : m * value;
+        kind === "enterprise" ? (m * value - netDebt) / (shares as number) : m * value;
       const low = implied(quantile(multiples, 0.25) ?? 0);
       const mid = implied(median(multiples) ?? 0);
       const high = implied(quantile(multiples, 0.75) ?? 0);
@@ -199,7 +200,7 @@ export default function PeerComparables({ co, fx, sym, targetCurrency, theme, ex
         <>
           <DataTable
             title="Peer multiples and fundamentals"
-            what={`Every selected company on the same basis, in ${targetCurrency}. The highlighted row is ${co.ticker}.`}
+            what={`Every selected company on the same basis, in ${targetCurrency}. The highlighted row is ${co.ticker}. FCF yield here uses the provider's levered free cash flow for every row, a stricter measure than the operating cash flow less capex on the dashboard, so the two can differ widely.`}
             columns={columns}
             rows={rows}
             rowKey={(r) => r.ticker}
