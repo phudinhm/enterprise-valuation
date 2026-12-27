@@ -238,51 +238,58 @@ function CompanyHeader({
   const hi = pickNum(company.info, "fiftyTwoWeekHigh");
   const lo = pickNum(company.info, "fiftyTwoWeekLow");
 
+  // Only worth a sentence when a figure on screen has actually been converted.
+  const converted = company.statementCurrency !== nativeCurrency || nativeCurrency !== targetCurrency;
+  const conversion = [
+    `Quoted in ${nativeCurrency}`,
+    company.statementCurrency !== nativeCurrency
+      ? `accounts in ${company.statementCurrency}${
+          company.statementFx === null ? " (no rate)" : ` converted at ${company.statementFx.toPrecision(4)}`
+        }`
+      : "",
+    nativeCurrency === targetCurrency ? "" : `shown in ${targetCurrency} at ${fx.toFixed(4)}`,
+  ].filter(Boolean).join(", ");
+
   return (
     <>
       <div className="hdr">
         <div className="hdr-left">
           <CompanyLogo name={company.name} website={company.info.website} />
           <div style={{ minWidth: 0 }}>
-            <div className="eyebrow">
-              {company.ticker} · {marketLabel(company.ticker)}
-            </div>
             <h1 className="hdr-name">{company.name}</h1>
             <div className="hdr-meta">
-              <span className="hdr-chip">{company.sector}</span>
-              <span className="hdr-chip">{company.industry}</span>
-              <span className="hdr-chip">{company.exchange}</span>
-              Quoted in {nativeCurrency}
-              {company.statementCurrency !== nativeCurrency
-                ? `, accounts in ${company.statementCurrency}${
-                    company.statementFx === null ? " (no rate)" : ` converted at ${company.statementFx.toPrecision(4)}`
-                  }`
-                : ""}{" "}
-              · shown in {targetCurrency}
-              {nativeCurrency === targetCurrency ? "" : ` at ${fx.toFixed(4)}`}
+              {company.ticker}
+              <span className="hdr-extra">
+                {" "}
+                · {marketLabel(company.ticker)} · {company.exchange}
+              </span>{" "}
+              · {company.sector}
+              <span className="hdr-extra"> · {company.industry}</span> · {targetCurrency}
+              {converted ? <span className="hdr-fx">{conversion}</span> : null}
             </div>
           </div>
         </div>
+        {isNum(hi) && isNum(lo) && isNum(company.price) ? (
+          <div className="hdr-range">
+            <RangeBar
+              low={lo * fx}
+              high={hi * fx}
+              current={company.price * fx}
+              format={(v) => fmtPrice(v, sym)}
+            />
+          </div>
+        ) : null}
         <div className="px-box">
           <div className="px-value" style={{ color: colour }}>
             {fmtPrice(price, sym)}
           </div>
-          <div className="px-chg" style={{ color: colour }}>
+          <div className="px-chg" style={{ color: colour }} title={`Previous close ${fmtPrice(prev * fx, sym)}`}>
+            {change >= 0 ? "+" : ""}
             {(change * fx).toFixed(2)} ({changePct >= 0 ? "+" : ""}
             {changePct.toFixed(2)}%)
           </div>
-          <div className="px-meta">Previous close {fmtPrice(prev * fx, sym)}</div>
         </div>
       </div>
-
-      {isNum(hi) && isNum(lo) && isNum(company.price) ? (
-        <RangeBar
-          low={lo * fx}
-          high={hi * fx}
-          current={company.price * fx}
-          format={(v) => fmtPrice(v, sym)}
-        />
-      ) : null}
     </>
   );
 }

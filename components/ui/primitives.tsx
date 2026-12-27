@@ -60,8 +60,8 @@ export interface KpiItem {
 }
 
 export function KpiGrid({
-  items, minWidth = 190, record = true, id,
-}: { items: KpiItem[]; minWidth?: number; record?: boolean; id?: string }) {
+  items, minWidth = 190, record = true, id, className,
+}: { items: KpiItem[]; minWidth?: number; record?: boolean; id?: string; className?: string }) {
   const report = useReport();
   const auto = useId();
   if (record) {
@@ -71,7 +71,12 @@ export function KpiGrid({
     });
   }
   return (
-    <div className="kpi-grid" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${minWidth}px, 1fr))` }}>
+    // A named layout takes its columns from the stylesheet, so it can respond
+    // to the viewport.
+    <div
+      className={className ? `kpi-grid ${className}` : "kpi-grid"}
+      style={className ? undefined : { gridTemplateColumns: `repeat(auto-fit, minmax(${minWidth}px, 1fr))` }}
+    >
       {items.map((item) => (
         <div key={item.label} className={`kpi ${item.tone ?? "flat"}`}>
           <div className="kpi-label">
@@ -147,10 +152,10 @@ export function Checklist({ rows }: { rows: ChecklistRow[] }) {
 // --- score bars --------------------------------------------------------------
 
 export function ScoreBars({
-  pillars, theme,
-}: { pillars: { name: string; score: number | null }[]; theme: ThemeTokens }) {
+  pillars, theme, bare = false,
+}: { pillars: { name: string; score: number | null }[]; theme: ThemeTokens; bare?: boolean }) {
   return (
-    <div className="card">
+    <div className={bare ? "score-list" : "card"}>
       {pillars.map((p) => {
         const value = p.score ?? 0;
         const colour = value >= 65 ? theme.success : value >= 40 ? theme.warning : theme.danger;
@@ -263,13 +268,14 @@ export function Field({
   label, help, children,
 }: { label: string; help?: string; children: ReactNode }) {
   return (
-    <div>
-      <label className="field" title={help}>
+    // The control sits inside its label, so it is named for assistive tech.
+    <label style={{ display: "block" }}>
+      <span className="field" title={help}>
         {label}
         {help ? <span className="help-dot" style={{ marginLeft: 6 }} title={help}>?</span> : null}
-      </label>
+      </span>
       {children}
-    </div>
+    </label>
   );
 }
 

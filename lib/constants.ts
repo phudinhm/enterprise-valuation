@@ -25,6 +25,24 @@ export const MODULES: [string, string][] = [
   ["Market Leaders", "Cross-company ranking by market cap and revenue."],
 ];
 
+/** The navigator groups the modules by the question they answer. Display order
+ *  only: slugs and report numbering come from the names, not from here. */
+export const MODULE_GROUPS: { label: string; names: string[] }[] = [
+  { label: "Overview", names: ["Executive Dashboard", "Guide & Method"] },
+  {
+    label: "Fundamentals",
+    names: [
+      "Financial Statements", "Cash Flow Quality", "Capital Allocation", "Solvency & Debt",
+      "Dilution & Owner Earnings",
+    ],
+  },
+  { label: "Valuation & risk", names: ["Intrinsic Valuation", "Peer Comparables", "Compare Companies", "Risk & Scenarios"] },
+  {
+    label: "Market & tools",
+    names: ["Technical Analysis", "Price & Capital Dynamics", "Market Leaders", "Investment Simulator", "Portfolio"],
+  },
+];
+
 export const MODULE_SLUGS = MODULES.map(([name]) =>
   name.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
 );

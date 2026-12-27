@@ -8,7 +8,7 @@
 import { useEffect, useState } from "react";
 import { apiGet, clearApiCache } from "@/lib/useApi";
 import {
-  APP_NAME, APP_TAGLINE, DATA_SOURCE, DISPLAY_CURRENCIES, MARKETS, MODULES,
+  APP_NAME, DATA_SOURCE, DISPLAY_CURRENCIES, MARKETS, MODULES, MODULE_GROUPS,
   PERIODS, STATEMENT_BASES, marketLabel, type StatementBasis,
 } from "@/lib/constants";
 import { THEME_NAMES, type ThemeName } from "@/lib/theme";
@@ -79,6 +79,14 @@ export default function Sidebar({ state, update, onRefresh }: SidebarProps) {
     setQuery("");
   }
 
+  // On a phone the menu covers the report, so choosing a view closes it.
+  function openModule(name: string) {
+    update({ module: name });
+    if (window.matchMedia("(max-width: 980px)").matches) setCollapsed(true);
+  }
+
+  const periodText = PERIODS.find((p) => p.value === state.period)?.label ?? state.period;
+
   const marketSuffix = MARKETS.find((m) => m.label === state.market)?.suffix ?? "";
 
   function setSymbol(raw: string) {
@@ -102,20 +110,33 @@ export default function Sidebar({ state, update, onRefresh }: SidebarProps) {
         <div className="side-head">
           <div className="side-mark">IT</div>
           <div className="side-brand">{APP_NAME}</div>
+          <button
+            type="button"
+            className="btn sidebar-toggle"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? `Menu · ${state.ticker}` : "Close"}
+          </button>
         </div>
-        <div className="side-sub">{APP_TAGLINE}</div>
-
-        <button
-          type="button"
-          className="btn sidebar-toggle"
-          onClick={() => setCollapsed((c) => !c)}
-          aria-expanded={!collapsed}
-        >
-          {collapsed ? "Show controls" : "Hide controls"}
-        </button>
 
         <div className="sidebar-body" data-collapsed={collapsed}>
-          <div className="side-group">Company</div>
+          <div className="side-company">
+            <input
+              type="text"
+              value={state.symbol}
+              onChange={(e) => setSymbol(e.target.value)}
+              aria-label="Ticker symbol"
+              title="A symbol that already carries an exchange suffix (7203.T) overrides the market."
+            />
+            <select value={state.market} onChange={(e) => setMarket(e.target.value)} aria-label="Market">
+              {MARKETS.map((m) => (
+                <option key={m.label} value={m.label}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <details className="explain" open={searchOpen} onToggle={(e) => setSearchOpen((e.target as HTMLDetailsElement).open)}>
             <summary>Search by company name</summary>
@@ -190,95 +211,80 @@ export default function Sidebar({ state, update, onRefresh }: SidebarProps) {
             </div>
           </details>
 
-          <Field label="Market">
-            <select value={state.market} onChange={(e) => setMarket(e.target.value)}>
-              {MARKETS.map((m) => (
-                <option key={m.label} value={m.label}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-
-          <Field
-            label="Ticker symbol"
-            help="A symbol that already carries an exchange suffix (7203.T) overrides the market above."
-          >
-            <input
-              type="text"
-              value={state.symbol}
-              onChange={(e) => setSymbol(e.target.value)}
-              aria-label="Ticker symbol"
-            />
-          </Field>
-
-          <div className="side-group">View</div>
-          <nav className="nav-list" aria-label="Modules">
-            {MODULES.map(([name], i) => (
-              <button
-                key={name}
-                type="button"
-                className="nav-item"
-                aria-current={state.module === name}
-                onClick={() => update({ module: name })}
-                title={MODULES[i][1]}
-              >
-                <span className="nav-index">{String(i).padStart(2, "0")}</span>
-                <span className="nav-label">{name}</span>
-              </button>
+          <nav aria-label="Modules">
+            {MODULE_GROUPS.map((group) => (
+              <div key={group.label}>
+                <div className="side-group">{group.label}</div>
+                <div className="nav-list">
+                  {group.names.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className="nav-item"
+                      aria-current={state.module === name}
+                      onClick={() => openModule(name)}
+                      title={MODULES.find(([n]) => n === name)?.[1]}
+                    >
+                      <span className="nav-label">{name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             ))}
           </nav>
-          <p className="caption">{MODULES.find(([n]) => n === state.module)?.[1]}</p>
 
-          <div className="side-group">Reporting basis</div>
-          <Field label="Chart period">
-            <select value={state.period} onChange={(e) => update({ period: e.target.value })}>
-              {PERIODS.map((p) => (
-                <option key={p.value} value={p.value}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </Field>
+          <details className="explain side-settings">
+            <summary>
+              Settings · {periodText} · {state.basis}
+            </summary>
+            <Field label="Chart period">
+              <select value={state.period} onChange={(e) => update({ period: e.target.value })}>
+                {PERIODS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
 
-          <div style={{ marginTop: 10 }}>
-            <Segmented
-              label="Statement basis"
-              options={STATEMENT_BASES}
-              value={state.basis}
-              onChange={(v) => update({ basis: v })}
-              help="Annual and quarterly are as reported; TTM sums the last four reported quarters."
-            />
-          </div>
+            <div style={{ marginTop: 10 }}>
+              <Segmented
+                label="Statement basis"
+                options={STATEMENT_BASES}
+                value={state.basis}
+                onChange={(v) => update({ basis: v })}
+                help="Annual and quarterly are as reported; TTM sums the last four reported quarters."
+              />
+            </div>
 
-          <Field label="Display currency">
-            <select value={state.currency} onChange={(e) => update({ currency: e.target.value })}>
-              {DISPLAY_CURRENCIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </Field>
+            <Field label="Display currency">
+              <select value={state.currency} onChange={(e) => update({ currency: e.target.value })}>
+                {DISPLAY_CURRENCIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </Field>
 
-          <div className="side-group">Presentation</div>
-          <Field label="Theme">
-            <select value={state.theme} onChange={(e) => update({ theme: e.target.value as ThemeName })}>
-              {THEME_NAMES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <label className="field" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input
-              type="checkbox"
-              checked={state.explainOpen}
-              onChange={(e) => update({ explainOpen: e.target.checked })}
-            />
-            Expand figure explanations by default
-          </label>
+            <Field label="Theme">
+              <select value={state.theme} onChange={(e) => update({ theme: e.target.value as ThemeName })}>
+                {THEME_NAMES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <label className="field" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={state.explainOpen}
+                onChange={(e) => update({ explainOpen: e.target.checked })}
+              />
+              Expand figure explanations by default
+            </label>
+          </details>
 
           <div className="side-group">Data</div>
           <button
