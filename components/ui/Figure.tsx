@@ -15,6 +15,9 @@ export interface FigureData {
 }
 
 export interface FigureProps {
+  /** Keeps a figure's number and export slot stable when its title states a
+   *  finding and so changes with the data. */
+  id?: string;
   title: string;
   what: string;
   how: string;
@@ -39,13 +42,13 @@ function toCsv(data: FigureData): string {
 }
 
 export default function Figure({
-  title, what, how, why, data, layout = {}, height = 340, theme, legend = "top", csv,
+  id, title, what, how, why, data, layout = {}, height = 340, theme, legend = "top", csv,
   explainOpen = false, onPointClick,
 }: FigureProps) {
   const report = useReport();
-  const num = report.figure(`figure:${title}`, (n) => ({
+  const num = report.figure(`figure:${id ?? title}`, (n) => ({
     kind: "figure",
-    key: `figure:${title}`,
+    key: `figure:${id ?? title}`,
     num: n,
     title,
     what,
@@ -59,7 +62,7 @@ export default function Figure({
     return `data:text/csv;charset=utf-8,${encodeURIComponent(toCsv(csv))}`;
   }, [csv]);
 
-  const fileName = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")}.csv`;
+  const fileName = `${(id ?? title).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")}.csv`;
 
   return (
     <div className="figure-block">

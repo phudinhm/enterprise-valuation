@@ -4,6 +4,8 @@
 // earning, how solid is the balance sheet, and where are the warning signs.
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Section, SubHead, KpiGrid, Note, Checklist, ScoreBars, EmptyState, Tabs, Card, Eyebrow,
 } from "@/components/ui/primitives";
@@ -16,6 +18,7 @@ import {
   asPct, conv, deAsRatio, dividendFacts, fmtDate, isNum, money, pickNum, price as fmtPrice,
   ratio, safeDiv, toneFor, NA,
 } from "@/lib/format";
+import { moduleToSlug } from "@/lib/constants";
 import type { ModuleProps } from "@/components/modules/types";
 
 const TABS = [
@@ -26,6 +29,7 @@ export default function ExecutiveDashboard(props: ModuleProps) {
   const { co, extras, fx, sym, targetCurrency, theme, explainOpen } = props;
   const info = co.info;
   const [tab, setTab] = useState(TABS[0]);
+  const params = useSearchParams();
 
   const scorecard = useMemo(() => buildScorecard(co, extras), [co, extras]);
   const incD = useMemo(() => toDisplay(co.annual.inc, fx), [co, fx]);
@@ -48,6 +52,30 @@ export default function ExecutiveDashboard(props: ModuleProps) {
   const strongest = scored.length ? scored.reduce((a, b) => ((b.score ?? 0) > (a.score ?? 0) ? b : a)) : null;
   const weakest = scored.length ? scored.reduce((a, b) => ((b.score ?? 0) < (a.score ?? 0) ? b : a)) : null;
 
+  const headline = !strongest || !weakest
+    ? "Not enough reported data to score this company"
+    : strongest.name === weakest.name
+      ? `Only ${strongest.name.toLowerCase()} can be judged from the reported data`
+      : `Strongest on ${strongest.name.toLowerCase()}, weakest on ${weakest.name.toLowerCase()}`;
+  const priceToBook = pickNum(info, "priceToBook");
+  const youPay = isNum(pe) && pe > 0
+    ? `${ratio(pe)} trailing earnings` +
+      (lender
+        ? isNum(priceToBook) ? `, ${ratio(priceToBook)} book value` : ""
+        : fcfYield !== null ? `, a ${asPct(fcfYield)} free cash flow yield` : "")
+    : "No meaningful P/E: earnings are negative or unreported";
+  const youGet =
+    `${asPct(pickNum(info, "operatingMargins"))} operating margin and ` +
+    `${asPct(pickNum(info, "returnOnEquity"))} return on equity, ` +
+    // The quote feed reports these over twelve months; when it came back thin
+    // they were rebuilt from the accounts instead.
+    (co.derived.includes("operatingMargins") ? "from the latest annual accounts" : "trailing twelve months");
+  // A discounted cash flow needs a positive cash flow that means something; for
+  // a lender or a cash burner the next step is the peer comparison instead.
+  const dcfFits = !lender && isNum(co.baseFcf) && co.baseFcf > 0;
+  const nextQuery = new URLSearchParams(params.toString());
+  nextQuery.set("view", moduleToSlug(dcfFits ? "Intrinsic Valuation" : "Peer Comparables"));
+
   const summary = [
     `**${co.name}** is a ${co.industry !== NA ? co.industry.toLowerCase() : "diversified"} business in the`,
     `${co.sector} sector, capitalised at **${money(conv(co.marketCap, fx), sym)}** and trading at`,
@@ -68,111 +96,131 @@ export default function ExecutiveDashboard(props: ModuleProps) {
 
   return (
     <>
-      <Section
-        title="Executive summary"
-        sub="A single screen answering: what is the market paying, what is the business earning, how solid is the balance sheet, and where are the warning signs."
-      />
-
-      <div className="row wide-right">
-        <div>
-          <div className="card">
-            <Eyebrow>Composite screen</Eyebrow>
-            <div className="verdict" style={{ marginTop: 8 }}>
-              <div>
-                <div className="verdict-score" style={{ color: bandColour }}>
-                  {total === null ? "—" : total.toFixed(0)}
-                  <span style={{ fontSize: 15, color: theme.faint }}>/100</span>
-                </div>
-                <div className="verdict-band" style={{ color: bandColour }}>
-                  {scorecard.band}
-                </div>
-              </div>
-              <div className="verdict-text">
-                {scorecard.blurb}
-                <br />
-                <span style={{ color: theme.faint }}>
-                  Built from {scorecard.coverage} of {scorecard.totalDrivers} possible inputs.
-                </span>
-              </div>
-            </div>
-          </div>
-          <div style={{ height: 10 }} />
-          <ScoreBars pillars={scorecard.pillars} theme={theme} />
-        </div>
-
-        <Note
-          id="exec-summary"
-          text={summary}
-          tone={(total ?? 0) >= 65 ? "pos" : (total ?? 0) >= 40 ? "warn" : "neg"}
-          title="What the numbers say"
-        />
+      {/* Kept for the exported report and screen readers; the screen leads with the answer. */}
+      <div className="sr-only">
+        <Section title="Executive summary" />
       </div>
 
-      <KpiGrid
-        id="exec-headline"
-        items={[
-          {
-            label: "Market cap",
-            value: money(conv(co.marketCap, fx), sym),
-            sub: lender ? "Equity value only for a lender" : `Enterprise value ${money(conv(ev, fx), sym)}`,
-            tone: "flat",
-            help: "Share price times shares outstanding: the value of the equity alone.",
-          },
-          {
-            label: "Trailing P/E",
-            value: ratio(pe),
-            sub: `Forward ${ratio(pickNum(info, "forwardPE"))}`,
-            tone: toneFor(pe, 18, 35, false),
-            help: "Price paid per unit of last year's earnings.",
-          },
-          {
-            label: "EV / EBITDA",
-            value: ratio(pickNum(info, "enterpriseToEbitda")),
-            sub: "Capital-structure neutral",
-            tone: toneFor(pickNum(info, "enterpriseToEbitda"), 10, 20, false),
-            help: "Enterprise value against cash operating earnings; comparable across different debt levels.",
-          },
-          {
-            label: "FCF yield",
-            value: lender ? NA : asPct(fcfYield),
-            sub: lender ? "Not meaningful for a lender" : `FCF ${money(conv(co.baseFcf, fx), sym)}`,
-            tone: lender ? "flat" : toneFor(isNum(fcfYield) ? fcfYield * 100 : null, 5, 2),
-            help: "Free cash flow divided by market cap: the cash return at today's price.",
-          },
-          {
-            label: "Return on equity",
-            value: asPct(pickNum(info, "returnOnEquity")),
-            sub: `ROA ${asPct(pickNum(info, "returnOnAssets"))}`,
-            tone: toneFor(isNum(info.returnOnEquity) ? (info.returnOnEquity as number) * 100 : null, 15, 5),
-            help: "Profit generated per unit of shareholder capital.",
-          },
-          {
-            label: "Operating margin",
-            value: asPct(pickNum(info, "operatingMargins")),
-            sub: lender ? "Gross margin does not apply" : `Gross ${asPct(pickNum(info, "grossMargins"))}`,
-            tone: toneFor(isNum(info.operatingMargins) ? (info.operatingMargins as number) * 100 : null, 15, 3),
-            help: "Profit from core operations as a share of revenue.",
-          },
-          {
-            label: "Net debt / EBITDA",
-            value: lev.display,
-            sub: lender ? "Not meaningful for a lender" : `Current ratio ${ratio(pickNum(info, "currentRatio"))}`,
-            tone: lev.state === "net cash" ? "good" : lev.state === "no earnings" ? "bad" : toneFor(lev.value, 2, 4, false),
-            help: "Years of cash earnings needed to repay net debt.",
-          },
-          {
-            label: "Dividend yield",
-            value: asPct(divYield),
-            sub: divFacts.exDate
-              ? `Ex-dividend ${fmtDate(divFacts.exDate)}`
-              : `Payout ${asPct(divFacts.payout)}`,
-            tone: "flat",
-            help:
-              "Annual dividend per share divided by the current price. Derived from the dividend rate rather " +
-              "than the reported yield field, which is inconsistent between data versions.",
-          },
-        ]}
-      />
+      <div className="exec-top">
+        <div className="card exec-score">
+          <div>
+            <Eyebrow>Screen score</Eyebrow>
+            <div className="verdict-score" style={{ color: bandColour, marginTop: 8 }}>
+              {total === null ? "—" : total.toFixed(0)}
+              <span style={{ fontSize: 14, color: theme.faint }}>/100</span>
+            </div>
+            <div className="verdict-band" style={{ color: bandColour }} title={scorecard.blurb}>
+              {scorecard.band}
+            </div>
+            <div className="exec-coverage">
+              {scorecard.coverage} of {scorecard.totalDrivers} inputs
+            </div>
+          </div>
+          <ScoreBars pillars={scorecard.pillars} theme={theme} bare />
+        </div>
+
+        <div className="card exec-line">
+          <Eyebrow>Bottom line</Eyebrow>
+          <h2 className="exec-headline">{headline}</h2>
+          <dl className="exec-facts">
+            <dt>You pay</dt>
+            <dd>{youPay}.</dd>
+            <dt>You get</dt>
+            <dd>{youGet}.</dd>
+            <dt>Next</dt>
+            <dd>
+              <Link href={`/?${nextQuery}`} scroll={false}>
+                {dcfFits ? "Test the growth this price assumes" : "Compare the price against peers"} →
+              </Link>
+            </dd>
+          </dl>
+          <details className="explain">
+            <summary>Full read</summary>
+            <Note id="exec-summary" text={summary} tone="neu" title="What the numbers say" />
+          </details>
+        </div>
+      </div>
+
+      <div className="kpi-groups">
+        <div>
+          <Eyebrow>What you pay</Eyebrow>
+          <KpiGrid
+            id="exec-pay"
+            className="kpi-quad"
+            items={[
+            {
+              label: "Market cap",
+              value: money(conv(co.marketCap, fx), sym),
+              sub: lender ? "Equity value only for a lender" : `Enterprise value ${money(conv(ev, fx), sym)}`,
+              tone: "flat",
+              help: "Share price times shares outstanding: the value of the equity alone.",
+            },
+            {
+              label: "Trailing P/E",
+              value: ratio(pe),
+              sub: `Forward ${ratio(pickNum(info, "forwardPE"))}`,
+              tone: toneFor(pe, 18, 35, false),
+              help: "Price paid per unit of last year's earnings.",
+            },
+            {
+              label: "EV / EBITDA",
+              value: ratio(pickNum(info, "enterpriseToEbitda")),
+              sub: lender ? "Not meaningful for a lender" : "Capital-structure neutral",
+              tone: toneFor(pickNum(info, "enterpriseToEbitda"), 10, 20, false),
+              help: "Enterprise value against cash operating earnings; comparable across different debt levels.",
+            },
+            {
+              label: "FCF yield",
+              value: lender ? NA : asPct(fcfYield),
+              sub: lender ? "Not meaningful for a lender" : `FCF ${money(conv(co.baseFcf, fx), sym)}`,
+              tone: lender ? "flat" : toneFor(isNum(fcfYield) ? fcfYield * 100 : null, 5, 2),
+              help: "Free cash flow divided by market cap: the cash return at today's price.",
+            },
+            ]}
+          />
+        </div>
+        <div>
+          <Eyebrow>What you get</Eyebrow>
+          <KpiGrid
+            id="exec-get"
+            className="kpi-quad"
+            items={[
+            {
+              label: "Return on equity",
+              value: asPct(pickNum(info, "returnOnEquity")),
+              sub: `ROA ${asPct(pickNum(info, "returnOnAssets"))}`,
+              tone: toneFor(isNum(info.returnOnEquity) ? (info.returnOnEquity as number) * 100 : null, 15, 5),
+              help: "Profit generated per unit of shareholder capital.",
+            },
+            {
+              label: "Operating margin",
+              value: asPct(pickNum(info, "operatingMargins")),
+              sub: lender ? "Gross margin does not apply" : `Gross ${asPct(pickNum(info, "grossMargins"))}`,
+              tone: toneFor(isNum(info.operatingMargins) ? (info.operatingMargins as number) * 100 : null, 15, 3),
+              help: "Profit from core operations as a share of revenue.",
+            },
+            {
+              label: "Net debt / EBITDA",
+              value: lev.display,
+              sub: lender ? "Not meaningful for a lender" : `Current ratio ${ratio(pickNum(info, "currentRatio"))}`,
+              tone: lev.state === "net cash" ? "good" : lev.state === "no earnings" ? "bad" : toneFor(lev.value, 2, 4, false),
+              help: "Years of cash earnings needed to repay net debt.",
+            },
+            {
+              label: "Dividend yield",
+              value: asPct(divYield),
+              sub: divFacts.exDate
+                ? `Ex-dividend ${fmtDate(divFacts.exDate)}`
+                : `Payout ${asPct(divFacts.payout)}`,
+              tone: "flat",
+              help:
+                "Annual dividend per share divided by the current price. Derived from the dividend rate rather " +
+                "than the reported yield field, which is inconsistent between data versions.",
+            },
+            ]}
+          />
+        </div>
+      </div>
 
       <Tabs tabs={TABS} active={tab} onChange={setTab} />
 
@@ -212,10 +260,33 @@ export default function ExecutiveDashboard(props: ModuleProps) {
       if (series) marginRows[label] = series.map((v, i) => safeDiv(v, revenue[i]) === null ? null : (safeDiv(v, revenue[i])! * 100));
     }
 
+    // Titles state what the chart shows, from the first and last years that
+    // actually have a figure.
+    const known = revenue.map((v, i) => (isNum(v) ? i : -1)).filter((i) => i >= 0);
+    const [prior, latest] = [known[known.length - 2], known[known.length - 1]];
+    const growth = prior === undefined ? null : safeDiv(revenue[latest]! - revenue[prior]!, revenue[prior]);
+    const revenueTitle = growth === null
+      ? "Revenue against net income"
+      : `Revenue ${growth >= 0 ? "rose" : "fell"} ${asPct(Math.abs(growth))} to ${money(revenue[latest], sym)} in ${x[latest]}`;
+
+    const [marginName, margin] = marginRows.Operating
+      ? ["Operating", marginRows.Operating]
+      : ["Net", marginRows.Net ?? []];
+    const points = margin.map((v, i) => (isNum(v) ? i : -1)).filter((i) => i >= 0);
+    let marginTitle = "Margin structure over time";
+    if (points.length > 1) {
+      const [from, to] = [points[0], points[points.length - 1]];
+      const [a, b] = [margin[from]!, margin[to]!];
+      marginTitle = Math.abs(b - a) < 0.5
+        ? `${marginName} margin held near ${b.toFixed(1)}% since ${x[from]}`
+        : `${marginName} margin ${b > a ? "rose" : "fell"} from ${a.toFixed(1)}% to ${b.toFixed(1)}% since ${x[from]}`;
+    }
+
     return (
       <div className="row wide-left">
         <Figure
-          title="Revenue against net income"
+          id="exec-revenue"
+          title={revenueTitle}
           theme={theme}
           height={330}
           explainOpen={explainOpen}
@@ -234,7 +305,8 @@ export default function ExecutiveDashboard(props: ModuleProps) {
 
         {Object.keys(marginRows).length ? (
           <Figure
-            title="Margin structure over time"
+            id="exec-margins"
+            title={marginTitle}
             theme={theme}
             height={330}
             explainOpen={explainOpen}

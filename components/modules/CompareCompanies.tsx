@@ -147,7 +147,7 @@ export default function CompareCompanies({
             type="text"
             value={text}
             onChange={(e) => setRaw(e.target.value)}
-            style={{ minWidth: 420 }}
+            style={{ width: 420, maxWidth: "100%" }}
           />
         </Field>
       </div>
